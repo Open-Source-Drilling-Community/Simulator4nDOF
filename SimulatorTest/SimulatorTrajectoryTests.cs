@@ -67,6 +67,34 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
         }
 
         [Test]
+        public void VerticalDepthAndInclinationAtTheNodesMatchTheNodeInterpolation()
+        {
+            var drillString = CreateDrillString(50, 20);
+            var trajectory = new SimulatorTrajectory(drillString, new Trajectory { SurveyStationList = CreateStations() });
+            double[] tvd = drillString.RelativeNodeDepth.Select(trajectory.VerticalDepthAt).ToArray();
+            double[] inclination = drillString.RelativeNodeDepth.Select(trajectory.InclinationAt).ToArray();
+
+            Assert.That(tvd, Is.EqualTo(trajectory.InterpolatedVerticalDepthAtNode.ToArray()));
+            Assert.That(inclination, Is.EqualTo(trajectory.InterpolatedThetaAtNode.ToArray()));
+        }
+
+        [Test]
+        public void VerticalDepthAndInclinationAreAvailableAtAnyMeasuredDepth()
+        {
+            var drillString = CreateDrillString(10, 20);
+            var trajectory = new SimulatorTrajectory(drillString, new Trajectory { SurveyStationList = CreateStations() });
+
+            Assert.Multiple(() =>
+            {
+                // Between the stations at 300 m and 600 m, far below the last node at 200 m
+                Assert.That(trajectory.VerticalDepthAt(450), Is.EqualTo(434).Within(1e-9));
+                Assert.That(trajectory.InclinationAt(450), Is.EqualTo(20).Within(1e-9));
+                Assert.That(trajectory.VerticalDepthAt(1000), Is.EqualTo(870).Within(1e-9));
+                Assert.That(trajectory.VerticalDepthAt(900), Is.EqualTo(795).Within(1e-9));
+            });
+        }
+
+        [Test]
         public void MissingOrTooFewStationsThrow()
         {
             var drillString = CreateDrillString(10, 20);

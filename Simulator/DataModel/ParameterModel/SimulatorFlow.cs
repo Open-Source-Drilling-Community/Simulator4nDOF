@@ -1,5 +1,6 @@
 ﻿using MathNet.Numerics.LinearAlgebra;
 using NORCE.Drilling.Simulator4nDOF.Simulator.NumericalIntegrationMethods;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using static NORCE.Drilling.Simulator4nDOF.Simulator.Utilities;
 using NORCE.Drilling.Simulator4nDOF.ModelShared;
 
@@ -9,6 +10,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
     /// Manages drilling-fluid flow state along the drill string and annulus, including
     /// PVT-based pressure/density/temperature profiles and buoyancy forces.
     /// Several calculations are documented in: ../AuxiliarDevFiles/PVT_Pressure_Equation.wxmx
+    /// Temperatures are in kelvin, pressures are absolute.
     /// </summary>
     public class SimulatorFlow
     {
@@ -22,7 +24,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Fluid mass density inside the drill string at each lumped-cell node [kg/m³].</summary>
         public Vector<double> StringDensity;
 
-        /// <summary>Fluid temperature inside the drill string at each lumped-cell node [°C].</summary>
+        /// <summary>Fluid temperature inside the drill string at each lumped-cell node [K].</summary>
         public Vector<double> StringTemperature;
 
         /// <summary>Hydrostatic (static) pressure contribution of the drill-string fluid at each node [Pa].</summary>
@@ -55,7 +57,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Pressure in the annulus at each lumped-cell node [Pa].</summary>
         public Vector<double> AnnulusPressure;
 
-        /// <summary>Fluid temperature in the annulus at each lumped-cell node [°C].</summary>
+        /// <summary>Fluid temperature in the annulus at each lumped-cell node [K].</summary>
         public Vector<double> AnnulusTemperature;
 
         /// <summary>Fluid damping coefficient used in the lateral dynamics model [N·s/m].</summary>
@@ -65,42 +67,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         public double FluidDensity;
 
         // -------------------------------------------------------------------------
-        // PVT model polynomial coefficients
-        // The fluid density is modelled as:
+        // PVT model
+        // The fluid density is modelled by the polynomial of eq. (16), shared with the hydraulic model:
         //   ρ = A + B·T + (C + D·T)·P + (E + F·T)·P²
-        // where T is temperature [°C] and P is pressure [Pa].
+        // where T is temperature [K] and P is absolute pressure [Pa].
         // Calibrated from: Cayeux (2021), SPE/IADC 204084-MS.
         // -------------------------------------------------------------------------
 
-        /// <summary>PVT model coefficient A: constant term of the density polynomial [kg/m³].</summary>
-        private double APvtCoeff;
-
-        /// <summary>PVT model coefficient B: temperature-linear term of the density polynomial [kg/(m³·°C)].</summary>
-        private double BPvtCoeff;
-
-        /// <summary>PVT model coefficient C: pressure-linear term of the density polynomial [kg/(m³·Pa)].</summary>
-        private double CPvtCoeff;
-
-        /// <summary>PVT model coefficient D: cross term (pressure × temperature) of the density polynomial [kg/(m³·Pa·°C)].</summary>
-        private double DPvtCoeff;
-
-        /// <summary>PVT model coefficient E: pressure-quadratic term of the density polynomial [kg/(m³·Pa²)].</summary>
-        private double EPvtCoeff;
-
-        /// <summary>PVT model coefficient F: cross term (pressure² × temperature) of the density polynomial [kg/(m³·Pa²·°C)].</summary>
-        private double FPvtCoeff;
+        /// <summary>Polynomial PVT law of the drilling fluid.</summary>
+        private PolynomialPvt pvt;
 
         // -------------------------------------------------------------------------
         // ODE solver state vectors
         // -------------------------------------------------------------------------
 
         /// <summary>
-        /// State vector for the annulus ODE integrator: [density (kg/m³), pressure (Pa), temperature (°C)].
+        /// State vector for the annulus ODE integrator: [density (kg/m³), pressure (Pa), temperature (K)].
         /// </summary>
         private Vector<double> XVectorAnnulusVariables;
 
         /// <summary>
-        /// State vector for the drill-string ODE integrator: [density (kg/m³), pressure (Pa), temperature (°C)].
+        /// State vector for the drill-string ODE integrator: [density (kg/m³), pressure (Pa), temperature (K)].
         /// </summary>
         private Vector<double> XVectorStringVariables;
 
@@ -111,7 +98,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Geothermal profile data sorted by increasing vertical depth; null when not available.</summary>
         private List<GeothermalData>? geothermalDataList;
 
-        /// <summary>Temperature gradient at the current integration depth [°C/m], updated each integration step.</summary>
+        /// <summary>Temperature gradient at the current integration depth [K/m], updated each integration step.</summary>
         private double currentTemparetureGratient;
 
         /// <summary>Drilling-fluid description (composition, PVT parameters, reference conditions).</summary>
@@ -158,7 +145,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             pumpPressure = configuration.PumpPressure;
             geothermalProperties = configuration.GeothermalProperties;
 
-            // Default temperature gradient [°C/m] used when no geothermal data is available
+            // Default temperature gradient [K/m] used when no geothermal data is available
             currentTemparetureGratient = 0.03;
 
             // Sort geothermal data by increasing vertical depth so binary-search-style lookups work correctly
@@ -196,43 +183,26 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             dSigmaDx = Vector<double>.Build.Dense(numberOfElements + 1);
 
             // --- Resolve PVT coefficients ---
-            FluidPVTParameters? fluidPVTParameters;
+            PolynomialPvtCoefficients? pvtCoefficients;
             if (drillingFluidDescription.FluidPVTParameters == null)
             {
-                // Attempt to derive combined PVT coefficients from the fluid composition (brine + base oil)
-                fluidPVTParameters = CalculateFluidPVTParameters(
-                    drillingFluidDescription.DrillingFluidComposition.BrineProperies.PVTParameters,
-                    drillingFluidDescription.DrillingFluidComposition.BaseOilProperies.PVTParameters,
-                    drillingFluidDescription.DrillingFluidComposition.BrineProperies.MassFraction.GaussianValue.Mean,
-                    drillingFluidDescription.DrillingFluidComposition.BrineProperies.MassDensity.GaussianValue.Mean,
-                    drillingFluidDescription.DrillingFluidComposition.BaseOilProperies.MassFraction.GaussianValue.Mean,
-                    drillingFluidDescription.DrillingFluidComposition.BaseOilProperies.MassDensity.GaussianValue.Mean
-                );
-
-                // If composition-based derivation also failed, fall back to standard values
-                // calibrated from Fig. 1.b) of Cayeux (2021), SPE/IADC 204084-MS
-                if (fluidPVTParameters == null)
-                {
-                    fluidPVTParameters = new FluidPVTParameters
-                    {
-                        A0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =  1981.9832345443956}},
-                        B0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =    -0.8671702042673033}},
-                        C0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =    -1.8110549001629749e-6}},
-                        D0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =     7.341326730109053e-9}},
-                        E0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =     2.3352470230170143e-14}},
-                        F0 = new GaussianDrillingProperty {GaussianValue = new GaussianDistribution {Mean =    -6.361566331825902e-17}}
-                    };
-                }
+                // Attempt to derive combined PVT coefficients from the fluid composition (brine + base oil).
+                // If that also fails, fall back to standard values calibrated from Fig. 1.b) of
+                // Cayeux (2021), SPE/IADC 204084-MS
+                pvtCoefficients = DrillingFluidPvt.MixBrineAndBaseOil(
+                        drillingFluidDescription.DrillingFluidComposition?.BrineProperies,
+                        drillingFluidDescription.DrillingFluidComposition?.BaseOilProperies)
+                    ?? PolynomialPvtCoefficients.Default;
             }
             else
             {
-                // Use the PVT parameters already supplied in the fluid description
-                fluidPVTParameters = drillingFluidDescription.FluidPVTParameters;
+                // Use the PVT parameters already supplied in the fluid description; null when incomplete
+                pvtCoefficients = DrillingFluidPvt.FromFluidPvtParameters(drillingFluidDescription.FluidPVTParameters);
             }
+            pvt = new PolynomialPvt(pvtCoefficients ?? throw new ArgumentException("Required fluid PVT parameters or density/temperature values are null."));
 
             // --- Integrate pressure/density/temperature profiles along the well ---
             IntegratePressureProfile(
-                fluidPVTParameters,
                 FluidDensity,
                 drillingFluidDescription.ReferenceTemperature.GaussianValue.Mean,
                 wellheadPressure,
@@ -251,15 +221,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// Integrates the PVT ordinary differential equation (ODE) along the cumulative
         /// depth profile to populate the annulus and drill-string pressure, density, and
         /// temperature vectors.
+        /// <para>
+        /// Known issues, kept so that the mechanical results do not change until the static model is
+        /// corrected and validated: the integration runs along MD rather than TVD, and each step length lags
+        /// by one element. The TVD-based reference is <see cref="Hydraulics.Network.SteadyStateMarch.AtRest"/>.
+        /// </para>
         /// </summary>
-        /// <param name="fluidPVTParameters">Six-coefficient polynomial PVT model (A–F).</param>
         /// <param name="densityNullable">Reference fluid density at surface conditions [kg/m³].</param>
-        /// <param name="temperatureNullable">Reference fluid temperature at surface conditions [°C].</param>
+        /// <param name="temperatureNullable">Reference fluid temperature at surface conditions [K].</param>
         /// <param name="wellheadPressure">Annulus boundary condition at surface [Pa].</param>
         /// <param name="pumpPressure">Drill-string boundary condition at surface (pump pressure) [Pa].</param>
         /// <param name="depthIntegrationProfile">Cumulative along-hole depth at each lumped-cell node [m].</param>
         private void IntegratePressureProfile(
-            FluidPVTParameters fluidPVTParameters,
             double? densityNullable,
             double? temperatureNullable,
             double wellheadPressure,
@@ -268,12 +241,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         {
             // Guard: all PVT coefficients and reference conditions must be provided
             if (
-                fluidPVTParameters.A0.GaussianValue.Mean == null ||
-                fluidPVTParameters.B0.GaussianValue.Mean == null ||
-                fluidPVTParameters.C0.GaussianValue.Mean == null ||
-                fluidPVTParameters.D0.GaussianValue.Mean == null ||
-                fluidPVTParameters.E0.GaussianValue.Mean == null ||
-                fluidPVTParameters.F0.GaussianValue.Mean == null ||
                 densityNullable == null ||
                 temperatureNullable == null
             )
@@ -287,24 +254,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 // Runge-Kutta-Fehlberg 4(5) solver for the pressure/density/temperature ODE
                 RKF45 odeSolver = new RKF45(ΔxRef: 10);
 
-                // Cache PVT coefficients as class fields so PVTOrdinaryDifferentialEquation can access them
-                APvtCoeff = (double) fluidPVTParameters.A0.GaussianValue.Mean;
-                BPvtCoeff = (double) fluidPVTParameters.B0.GaussianValue.Mean;
-                CPvtCoeff = (double) fluidPVTParameters.C0.GaussianValue.Mean;
-                DPvtCoeff = (double) fluidPVTParameters.D0.GaussianValue.Mean;
-                EPvtCoeff = (double) fluidPVTParameters.E0.GaussianValue.Mean;
-                FPvtCoeff = (double) fluidPVTParameters.F0.GaussianValue.Mean;
 
                 // --- Compute surface (node 0) reference conditions ---
                 double referenceTemperature = (double) temperatureNullable;
                 double referencePressure    = wellheadPressure;
 
                 // Evaluate density at surface using the PVT polynomial:  ρ = A + B·T + (C + D·T)·P + (E + F·T)·P²
-                double referenceDensity = (
-                    APvtCoeff + BPvtCoeff * referenceTemperature
-                    + (CPvtCoeff + DPvtCoeff * referenceTemperature) * referencePressure
-                    + (EPvtCoeff + FPvtCoeff * referenceTemperature) * referencePressure * referencePressure
-                );
+                double referenceDensity = pvt.Density(referencePressure, referenceTemperature);
 
                 // --- Set annulus initial conditions at node 0 ---
                 double annulusDensity;
@@ -328,9 +284,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
 
                     annulusTemperature = localGradient * currentDepth + tempAtZero;
                     annulusPressure    = referencePressure;
-                    annulusDensity     = APvtCoeff + BPvtCoeff * annulusTemperature
-                                        + (CPvtCoeff + DPvtCoeff * annulusTemperature) * annulusPressure
-                                        + (EPvtCoeff + FPvtCoeff * annulusTemperature) * annulusPressure * annulusPressure;
+                    annulusDensity     = pvt.Density(annulusPressure, annulusTemperature);
                 }
                 else
                 {
@@ -343,11 +297,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 // --- Infer the drill-string initial temperature from the pump pressure and annulus density ---
                 // Solving the PVT polynomial for T given ρ (annulusDensity) and P (pumpPressure):
                 //   T = (ρ - E·P² - C·P - A) / (F·P² + D·P + B)
-                double drillStringTemperature = (
-                    annulusDensity - EPvtCoeff * pumpPressure * pumpPressure
-                                   - CPvtCoeff * pumpPressure
-                                   - APvtCoeff)
-                    / (FPvtCoeff * pumpPressure * pumpPressure + DPvtCoeff * pumpPressure + BPvtCoeff);
+                double drillStringTemperature = pvt.TemperatureAtDensity(annulusDensity, pumpPressure);
 
                 // --- Pack initial conditions into ODE state vectors ---
                 XVectorAnnulusVariables[0] = annulusDensity;
@@ -396,12 +346,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         }
 
         /// <summary>
-        /// Estimates the local temperature gradient [°C/m] at a given vertical depth by
+        /// Estimates the local temperature gradient [K/m] at a given vertical depth by
         /// linearly interpolating between the two nearest geothermal data points.
-        /// Returns the default gradient of 0.03 °C/m when no geothermal data is available.
+        /// Returns the default gradient of 0.03 K/m when no geothermal data is available.
         /// </summary>
         /// <param name="currentDepth">Vertical depth at which the gradient is evaluated [m].</param>
-        /// <returns>Temperature gradient [°C/m].</returns>
+        /// <returns>Temperature gradient [K/m].</returns>
         private double EstimateTemperatureGradient(double currentDepth)
         {
             if (geothermalDataList != null)
@@ -480,101 +430,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         }
 
         /// <summary>
-        /// Derives a combined set of fluid PVT polynomial coefficients (A–F) for a
-        /// brine–base-oil mixture by volume-fraction weighting of the individual
-        /// component coefficients.
-        /// </summary>
-        /// <param name="brinePVTParameters">PVT coefficients for the brine phase.</param>
-        /// <param name="baseOilPVTParameters">PVT coefficients for the base-oil phase.</param>
-        /// <param name="brineMassFraction">Mass fraction of the brine component [–].</param>
-        /// <param name="brineMass">Mass of the brine sample used to determine its volume [kg].</param>
-        /// <param name="baseOilMassFraction">Mass fraction of the base-oil component [–].</param>
-        /// <param name="baseOilMass">Mass of the base-oil sample used to determine its volume [kg].</param>
-        /// <returns>
-        /// A <see cref="FluidPVTParameters"/> containing the volume-weighted mixture coefficients,
-        /// or <c>null</c> if any required input is missing.
-        /// </returns>
-        private FluidPVTParameters? CalculateFluidPVTParameters(
-            BrinePVTParameters brinePVTParameters,
-            BaseOilPVTParameters baseOilPVTParameters,
-            double? brineMassFraction,
-            double? brineMass,
-            double? baseOilMassFraction,
-            double? baseOilMass
-        )
-        {
-            // Guard: all component parameters must be available to compute a mixture model
-            if (
-                baseOilPVTParameters.A0.GaussianValue.Mean == null ||
-                baseOilPVTParameters.B0.GaussianValue.Mean == null ||
-                baseOilPVTParameters.C0.GaussianValue.Mean == null ||
-                baseOilPVTParameters.D0.GaussianValue.Mean == null ||
-                baseOilPVTParameters.E0.GaussianValue.Mean == null ||
-                baseOilPVTParameters.F0.GaussianValue.Mean == null ||
-                brinePVTParameters.S0.GaussianValue.Mean == null ||
-                brinePVTParameters.S1.GaussianValue.Mean == null ||
-                brinePVTParameters.S2.GaussianValue.Mean == null ||
-                brinePVTParameters.S3.GaussianValue.Mean == null ||
-                brinePVTParameters.Bw.GaussianValue.Mean == null ||
-                brinePVTParameters.Cw.GaussianValue.Mean == null ||
-                brinePVTParameters.Dw.GaussianValue.Mean == null ||
-                brinePVTParameters.Ew.GaussianValue.Mean == null ||
-                brinePVTParameters.Fw.GaussianValue.Mean == null ||
-                brineMassFraction == null ||
-                brineMass == null ||
-                baseOilMassFraction == null ||
-                baseOilMass == null
-            )
-            {
-                return null;
-            }
-            else
-            {
-                // --- Compute component volumes from mass and mass fraction ---
-                // Volume = mass / mass-fraction  (since mass-fraction = mass / total_volume · density ≡ mass / volume here)
-                double baseOilVolume = (double) baseOilMass / (double) baseOilMassFraction;
-                double brineVolume   = (double) brineMass   / (double) brineMassFraction;
-
-                // --- Extract base-oil PVT coefficients ---
-                double ABaseOil = (double) baseOilPVTParameters.A0.GaussianValue.Mean;
-                double BBaseOil = (double) baseOilPVTParameters.B0.GaussianValue.Mean;
-                double CBaseOil = (double) baseOilPVTParameters.C0.GaussianValue.Mean;
-                double DBaseOil = (double) baseOilPVTParameters.D0.GaussianValue.Mean;
-                double EBaseOil = (double) baseOilPVTParameters.E0.GaussianValue.Mean;
-                double FBaseOil = (double) baseOilPVTParameters.F0.GaussianValue.Mean;
-
-                // --- Evaluate brine PVT coefficients ---
-                // A_brine is a salinity-dependent polynomial: S0 + S1·χ + S2·χ² + S3·χ³ (χ = mass fraction)
-                double ABrine = (double) (
-                    brinePVTParameters.S0.GaussianValue.Mean
-                    + brinePVTParameters.S1.GaussianValue.Mean * brineMassFraction
-                    + brinePVTParameters.S2.GaussianValue.Mean * brineMassFraction * brineMassFraction
-                    + brinePVTParameters.S3.GaussianValue.Mean * brineMassFraction * brineMassFraction * brineMassFraction
-                );
-                double BBrine = (double) brinePVTParameters.Bw.GaussianValue.Mean;
-                double CBrine = (double) brinePVTParameters.Cw.GaussianValue.Mean;
-                double DBrine = (double) brinePVTParameters.Dw.GaussianValue.Mean;
-                double EBrine = (double) brinePVTParameters.Ew.GaussianValue.Mean;
-                double FBrine = (double) brinePVTParameters.Fw.GaussianValue.Mean;
-
-                // --- Volume fractions for mixture weighting ---
-                double ratioOil   = baseOilVolume / (baseOilVolume + brineVolume);
-                double ratioBrine = 1.0 - ratioOil;
-
-                // --- Return volume-fraction-weighted mixture PVT coefficients ---
-                return new FluidPVTParameters
-                {
-                    A0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * ABaseOil + ratioBrine * ABrine} },
-                    B0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * BBaseOil + ratioBrine * BBrine} },
-                    C0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * CBaseOil + ratioBrine * CBrine} },
-                    D0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * DBaseOil + ratioBrine * DBrine} },
-                    E0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * EBaseOil + ratioBrine * EBrine} },
-                    F0 = new GaussianDrillingProperty{ GaussianValue = new GaussianDistribution { Mean = ratioOil * FBaseOil + ratioBrine * FBrine} }
-                };
-            }
-        }
-
-        /// <summary>
         /// Defines the right-hand side of the PVT ODE system used to propagate
         /// density, pressure, and temperature with depth.
         /// <para>
@@ -584,50 +439,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         ///   <item>The geothermal temperature gradient: dT/dz = γ</item>
         ///   <item>The PVT polynomial: ρ = A + B·T + (C + D·T)·P + (E + F·T)·P²</item>
         /// </list>
-        /// Differentiating the PVT polynomial and substituting yields a 3×3 linear system
-        /// whose coefficient matrix always has determinant −1 and is therefore always invertible.
+        /// Differentiating the PVT law along the depth gives dρ/dz = (∂ρ/∂P)·dP/dz + (∂ρ/∂T)·dT/dz.
         /// </para>
         /// </summary>
         /// <param name="xStep">Current depth coordinate passed by the ODE solver [m] (not used explicitly here).</param>
-        /// <param name="Xinputs">State vector [ρ (kg/m³), P (Pa), T (°C)].</param>
+        /// <param name="Xinputs">State vector [ρ (kg/m³), P (Pa), T (K)].</param>
         /// <returns>Derivatives vector [dρ/dz, dP/dz, dT/dz].</returns>
         private Vector<double> PVTOrdinaryDifferentialEquation(double xStep, Vector<double> Xinputs)
         {
             // State:  Xinputs = [density, pressure, temperature]
+            // ∂ρ/∂P = (C + D·T) + 2·(E + F·T)·P  and  ∂ρ/∂T = B + D·P + F·P²
+            LiquidPvtState pvtState = pvt.Evaluate(Xinputs[1], Xinputs[2]);
 
-            // --- Right-hand side of the coupled ODE ---
-            // d(ρ)/dz = 0  (density changes only through pressure/temperature coupling, handled by the matrix)
             // d(P)/dz = ρ·g
+            double pressureGradient = Constants.GravitationalAcceleration * Xinputs[0];
             // d(T)/dz = γ  (current geothermal gradient)
-            Vector<double> RightSideOfTheODE = Vector<double>.Build.Dense(3);
-            RightSideOfTheODE[0] = 0.0;
-            RightSideOfTheODE[1] = Constants.GravitationalAcceleration * Xinputs[0];
-            RightSideOfTheODE[2] = currentTemparetureGratient;
+            double temperatureGradient = currentTemparetureGratient;
 
-            // --- Coefficient matrix from differentiating the PVT polynomial ---
-            // Obtained by differentiating  ρ = A + B·T + (C+D·T)·P + (E+F·T)·P²  with respect to depth
-            // and coupling with the hydrostatic and geothermal equations.
-            // The determinant of this matrix is always −1, so it is always invertible.
-            Matrix<double> CoefficientMatrix = Matrix<double>.Build.Dense(3, 3);
-
-            // Column 0: coefficient of dρ/dz
-            CoefficientMatrix[0, 0] = -1;
-            CoefficientMatrix[1, 0] =  0;
-            CoefficientMatrix[2, 0] =  0;
-
-            // Column 1: coefficient of dP/dz  →  ∂ρ/∂P = (C + D·T) + 2·(E + F·T)·P
-            CoefficientMatrix[0, 1] = 2 * Xinputs[1] * (FPvtCoeff * Xinputs[2] + EPvtCoeff) + DPvtCoeff * Xinputs[2] + CPvtCoeff;
-            CoefficientMatrix[1, 1] =  1;
-            CoefficientMatrix[2, 1] =  0;
-
-            // Column 2: coefficient of dT/dz  →  ∂ρ/∂T = B + D·P + F·P²
-            CoefficientMatrix[0, 2] = FPvtCoeff * Xinputs[1] * Xinputs[1] + DPvtCoeff * Xinputs[1] + BPvtCoeff;
-            CoefficientMatrix[1, 2] =  0;
-            CoefficientMatrix[2, 2] =  1;
-
-            // Solve the linear system:  CoefficientMatrix · [dρ/dz, dP/dz, dT/dz]ᵀ = RightSideOfTheODE
-            Matrix<double> InvCoefficientMatrix = CoefficientMatrix.Inverse();
-            return InvCoefficientMatrix * RightSideOfTheODE;
+            Vector<double> derivatives = Vector<double>.Build.Dense(3);
+            derivatives[0] = pvtState.DensityPressureDerivative * pressureGradient + pvtState.DensityTemperatureDerivative * temperatureGradient;
+            derivatives[1] = pressureGradient;
+            derivatives[2] = temperatureGradient;
+            return derivatives;
         }
 
         // -------------------------------------------------------------------------

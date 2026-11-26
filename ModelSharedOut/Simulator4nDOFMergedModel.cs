@@ -73493,6 +73493,10 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
         [System.Text.Json.Serialization.JsonPropertyName("MinimumAxialElementLength")]
         public double MinimumAxialElementLength { get; set; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicCouplingMode")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicCouplingMode>))]
+        public HydraulicCouplingMode HydraulicCouplingMode { get; set; }
+
         private System.Collections.Generic.IDictionary<string, object> _additionalProperties;
 
         [System.Text.Json.Serialization.JsonExtensionData]
@@ -73557,6 +73561,24 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
             get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
             set { _additionalProperties = value; }
         }
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.6.2.0 (NJsonSchema v11.5.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum HydraulicCouplingMode
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Off")]
+        Off = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Uncoupled")]
+        Uncoupled = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"OneWay")]
+        OneWay = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"TwoWay")]
+        TwoWay = 3,
 
     }
 

@@ -513,6 +513,9 @@
           "MinimumAxialElementLength": {
             "type": "number",
             "format": "double"
+          },
+          "HydraulicCouplingMode": {
+            "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode"
           }
         },
         "additionalProperties": false
@@ -580,6 +583,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode": {
+        "enum": [
+          "Off",
+          "Uncoupled",
+          "OneWay",
+          "TwoWay"
+        ],
+        "type": "string"
       },
       "NORCE.Drilling.Simulator4nDOF.Model.InitialValues": {
         "type": "object",

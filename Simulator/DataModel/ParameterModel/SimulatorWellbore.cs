@@ -16,6 +16,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
 
         private Vector<double> boreholeRadius;                   // [m] Wellbore radius calculation
 
+        // Hole and casing sections for HoleDiameterAt, from top to bottom: bottom MD and inner diameter [m]
+        private readonly double[] sectionBottomDepth;
+        private readonly double[] sectionDiameter;
+        private readonly double bitDiameter;                     // [m] hole diameter below the last section
+
         public SimulatorWellbore(
             in SimulatorDrillString drillString,
             in CasingSection casingSection,
@@ -36,6 +41,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 );
                 depth += boreHoleSize.Length.GaussianValue.Mean ?? 0.0;
             }
+            // Sections below the casing, with their depths accumulated, for HoleDiameterAt
+            List<SimulatorBoreHole> openHoleSizes = new();
+            double openHoleDepth = depth;
             if (openHoleSection?.HoleSizes != null)
             {
                 foreach (BoreHoleSize boreHoleSize in openHoleSection.HoleSizes)
@@ -47,15 +55,47 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             Diameter = (double) boreHoleSize.HoleSize.GaussianValue.Mean!,
                             Length  = (double) boreHoleSize.Length.GaussianValue.Mean!  
                         }
-                    );                    
+                    );
+                    // The list above gives every open-hole size the depth of the casing shoe, because depth
+                    // is not accumulated in this loop. The mechanics keeps that behaviour until it is
+                    // reviewed; the hydraulic geometry uses accumulated depths.
+                    openHoleSizes.Add(
+                        new SimulatorBoreHole
+                        {
+                            Depth = openHoleDepth,
+                            Diameter = (double) boreHoleSize.HoleSize.GaussianValue.Mean!,
+                            Length  = (double) boreHoleSize.Length.GaussianValue.Mean!
+                        }
+                    );
+                    openHoleDepth += boreHoleSize.Length.GaussianValue.Mean ?? 0.0;
                 } 
             }
             BoreHoleSizes = boreHoleSizes;
+
+            List<SimulatorBoreHole> sections = boreHoleSizes.Take(boreHoleSizes.Count - openHoleSizes.Count).Concat(openHoleSizes).ToList();
+            sectionBottomDepth = sections.Select(section => section.Depth + section.Length).ToArray();
+            sectionDiameter = sections.Select(section => section.Diameter).ToArray();
+            bitDiameter = 2.0 * drillString.BitRadius;
             DrillStringClearance = Vector<double>.Build.Dense(drillString.RelativeNodeDepth.Count);
 
             UpdateWellbore(drillString);
         }
         
+        /// <summary>
+        /// Inner diameter [m] of the casing or hole at any measured depth [m]. Above the first section it
+        /// is the diameter of the first section, and below the last one it is the bit diameter, as at the
+        /// nodes. At the boundary between two sections it is the diameter of the upper one.
+        /// </summary>
+        public double HoleDiameterAt(double measuredDepth)
+        {
+            for (int i = 0; i < sectionDiameter.Length; i++)
+            {
+                if (measuredDepth <= sectionBottomDepth[i])
+                    return sectionDiameter[i];
+            }
+            return bitDiameter;
+        }
+
         public void UpdateWellbore(in SimulatorDrillString drillString)
         {
             // Wellbore radius calculation at each node

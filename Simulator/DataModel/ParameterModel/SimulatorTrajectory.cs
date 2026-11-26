@@ -1,4 +1,5 @@
-﻿using MathNet.Numerics.LinearAlgebra;
+﻿using MathNet.Numerics.Interpolation;
+using MathNet.Numerics.LinearAlgebra;
 using NORCE.Drilling.Simulator4nDOF.ModelShared;
 using static NORCE.Drilling.Simulator4nDOF.Simulator.Utilities;
 
@@ -36,6 +37,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         private Vector<double> vx;
         private Vector<double> vy;
         private Vector<double> vz;
+        private IInterpolation verticalDepthInterpolation;   // TVD(MD), as used at the nodes
+        private IInterpolation inclinationInterpolation;     // inclination(MD), as used at the nodes
 
         public SimulatorTrajectory(in SimulatorDrillString drillString, in Trajectory trajectory)
         {
@@ -77,7 +80,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             }
 
             Vector<double> unwrappedRadians = Unwrap(AzimuthProfile, Math.PI);
+            verticalDepthInterpolation = CreateInterpolation(MeasuredDepthProfile, VerticalDepthProfile);
+            inclinationInterpolation = CreateInterpolation(MeasuredDepthProfile, InclinationProfile);
             UpdateTrajectory(in drillString);
+        }
+
+        /// <summary>
+        /// True vertical depth [m] at any measured depth [m], interpolated linearly between survey stations
+        /// exactly as at the nodes, and extrapolated linearly beyond the first and last stations.
+        /// </summary>
+        public double VerticalDepthAt(double measuredDepth) => verticalDepthInterpolation.Interpolate(measuredDepth);
+
+        /// <summary>
+        /// Inclination [rad] at any measured depth [m], interpolated linearly between survey stations
+        /// exactly as at the nodes, and extrapolated linearly beyond the first and last stations.
+        /// </summary>
+        public double InclinationAt(double measuredDepth) => inclinationInterpolation.Interpolate(measuredDepth);
+
+        /// <summary>Same interpolation as <c>Utilities.LinearInterpolate</c>, built once.</summary>
+        private static IInterpolation CreateInterpolation(Vector<double> x, Vector<double> y)
+        {
+            double[] xSorted = x.ToArray();
+            double[] ySorted = y.ToArray();
+            Array.Sort(xSorted, ySorted);
+            return LinearSpline.InterpolateSorted(xSorted, ySorted);
         }
         public void UpdateTrajectory(in SimulatorDrillString drillString)
         {
