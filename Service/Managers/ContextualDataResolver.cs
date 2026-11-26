@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.ModelShared;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -467,125 +468,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
             return casingID == wellBoreArchitecture.CasingSections.Count - 1 ? wellBoreArchitecture.OpenHoleSection : null;
         }
 
+        /// <summary>
+        /// Density of the fluid at the given temperature [K] and absolute pressure [Pa], from the shared
+        /// polynomial PVT law; the datasheet density when the PVT coefficients are not available.
+        /// </summary>
         private static double ResolveFluidDensity(DrillingFluidDescription drillingFluidDescription, double temperature, double surfacePipePressure)
         {
             var meanDensity = drillingFluidDescription.FluidMassDensity?.GaussianValue?.Mean;
-            var fluidPvtParameters = ResolveFluidPvtParameters(drillingFluidDescription);
-            if (fluidPvtParameters == null)
+            PolynomialPvtCoefficients? coefficients = DrillingFluidPvt.ResolveCoefficients(drillingFluidDescription);
+            if (coefficients == null)
             {
                 return meanDensity ?? 0.0;
             }
-
-            var a0 = fluidPvtParameters.A0?.GaussianValue?.Mean;
-            var b0 = fluidPvtParameters.B0?.GaussianValue?.Mean;
-            var c0 = fluidPvtParameters.C0?.GaussianValue?.Mean;
-            var d0 = fluidPvtParameters.D0?.GaussianValue?.Mean;
-            var e0 = fluidPvtParameters.E0?.GaussianValue?.Mean;
-            var f0 = fluidPvtParameters.F0?.GaussianValue?.Mean;
-            if (a0 == null || b0 == null || c0 == null || d0 == null || e0 == null || f0 == null)
-            {
-                return meanDensity ?? 0.0;
-            }
-
-            return (double)a0
-                + (double)b0 * temperature
-                + (double)c0 * surfacePipePressure
-                + (double)d0 * surfacePipePressure * temperature
-                + (double)e0 * surfacePipePressure * surfacePipePressure
-                + (double)f0 * surfacePipePressure * surfacePipePressure * temperature;
-        }
-
-        private static FluidPVTParameters? ResolveFluidPvtParameters(DrillingFluidDescription drillingFluidDescription)
-        {
-            if (drillingFluidDescription.FluidPVTParameters != null)
-            {
-                return drillingFluidDescription.FluidPVTParameters;
-            }
-
-            var composition = drillingFluidDescription.DrillingFluidComposition;
-            var brineProperties = composition?.BrineProperies;
-            var baseOilProperties = composition?.BaseOilProperies;
-            if (brineProperties?.PVTParameters == null || baseOilProperties?.PVTParameters == null)
-            {
-                return null;
-            }
-
-            return CalculateFluidPvtParameters(
-                brineProperties.PVTParameters,
-                baseOilProperties.PVTParameters,
-                brineProperties.MassFraction?.GaussianValue?.Mean,
-                brineProperties.MassDensity?.GaussianValue?.Mean,
-                baseOilProperties.MassFraction?.GaussianValue?.Mean,
-                baseOilProperties.MassDensity?.GaussianValue?.Mean);
-        }
-
-        private static FluidPVTParameters? CalculateFluidPvtParameters(
-            BrinePVTParameters brinePvtParameters,
-            BaseOilPVTParameters baseOilPvtParameters,
-            double? brineMassFraction,
-            double? brineMass,
-            double? baseOilMassFraction,
-            double? baseOilMass)
-        {
-            if (
-                baseOilPvtParameters.A0?.GaussianValue?.Mean == null ||
-                baseOilPvtParameters.B0?.GaussianValue?.Mean == null ||
-                baseOilPvtParameters.C0?.GaussianValue?.Mean == null ||
-                baseOilPvtParameters.D0?.GaussianValue?.Mean == null ||
-                baseOilPvtParameters.E0?.GaussianValue?.Mean == null ||
-                baseOilPvtParameters.F0?.GaussianValue?.Mean == null ||
-                brinePvtParameters.S0?.GaussianValue?.Mean == null ||
-                brinePvtParameters.S1?.GaussianValue?.Mean == null ||
-                brinePvtParameters.S2?.GaussianValue?.Mean == null ||
-                brinePvtParameters.S3?.GaussianValue?.Mean == null ||
-                brinePvtParameters.Bw?.GaussianValue?.Mean == null ||
-                brinePvtParameters.Cw?.GaussianValue?.Mean == null ||
-                brinePvtParameters.Dw?.GaussianValue?.Mean == null ||
-                brinePvtParameters.Ew?.GaussianValue?.Mean == null ||
-                brinePvtParameters.Fw?.GaussianValue?.Mean == null ||
-                brineMassFraction == null ||
-                brineMass == null ||
-                baseOilMassFraction == null ||
-                baseOilMass == null)
-            {
-                return null;
-            }
-
-            double baseOilVolume = (double)baseOilMass / (double)baseOilMassFraction;
-            double brineVolume = (double)brineMass / (double)brineMassFraction;
-            double totalVolume = baseOilVolume + brineVolume;
-            if (totalVolume <= 0)
-            {
-                return null;
-            }
-
-            double aBaseOil = (double)baseOilPvtParameters.A0.GaussianValue.Mean;
-            double bBaseOil = (double)baseOilPvtParameters.B0.GaussianValue.Mean;
-            double cBaseOil = (double)baseOilPvtParameters.C0.GaussianValue.Mean;
-            double dBaseOil = (double)baseOilPvtParameters.D0.GaussianValue.Mean;
-            double eBaseOil = (double)baseOilPvtParameters.E0.GaussianValue.Mean;
-            double fBaseOil = (double)baseOilPvtParameters.F0.GaussianValue.Mean;
-
-            double aBrine = (double)(
-                brinePvtParameters.S0.GaussianValue.Mean
-                + brinePvtParameters.S1.GaussianValue.Mean * brineMassFraction
-                + brinePvtParameters.S2.GaussianValue.Mean * brineMassFraction * brineMassFraction
-                + brinePvtParameters.S3.GaussianValue.Mean * brineMassFraction * brineMassFraction * brineMassFraction);
-            double bBrine = (double)brinePvtParameters.Bw.GaussianValue.Mean;
-            double cBrine = (double)brinePvtParameters.Cw.GaussianValue.Mean;
-            double dBrine = (double)brinePvtParameters.Dw.GaussianValue.Mean;
-            double eBrine = (double)brinePvtParameters.Ew.GaussianValue.Mean;
-            double fBrine = (double)brinePvtParameters.Fw.GaussianValue.Mean;
-
-            return new FluidPVTParameters
-            {
-                A0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (aBaseOil * baseOilVolume + aBrine * brineVolume) / totalVolume } },
-                B0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (bBaseOil * baseOilVolume + bBrine * brineVolume) / totalVolume } },
-                C0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (cBaseOil * baseOilVolume + cBrine * brineVolume) / totalVolume } },
-                D0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (dBaseOil * baseOilVolume + dBrine * brineVolume) / totalVolume } },
-                E0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (eBaseOil * baseOilVolume + eBrine * brineVolume) / totalVolume } },
-                F0 = new GaussianDrillingProperty { GaussianValue = new GaussianDistribution { Mean = (fBaseOil * baseOilVolume + fBrine * brineVolume) / totalVolume } },
-            };
+            return new PolynomialPvt(coefficients.Value).Density(surfacePipePressure, temperature);
         }
 
         private static double ResolveBitRadius(DrillString drillString)

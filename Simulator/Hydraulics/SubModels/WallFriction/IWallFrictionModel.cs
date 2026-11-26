@@ -1,0 +1,74 @@
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+
+namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction
+{
+    /// <summary>Cross-section of a conduit.</summary>
+    public enum FlowGeometry
+    {
+        /// <summary>Circular pipe: string interior, surface line.</summary>
+        Pipe,
+        /// <summary>Annulus between the string and the hole or casing.</summary>
+        Annulus
+    }
+
+    /// <summary>Flow regime reported by a wall-friction law.</summary>
+    public enum FlowRegime
+    {
+        Laminar,
+        Transitional,
+        Turbulent
+    }
+
+    /// <summary>Local inputs of a wall-friction law. Velocities are positive towards increasing s.</summary>
+    public readonly struct WallFrictionContext
+    {
+        public FlowGeometry Geometry { get; init; }
+
+        /// <summary>Mean fluid velocity in the wellbore frame [m/s].</summary>
+        public double BulkVelocity { get; init; }
+
+        /// <summary>Axial velocity of the outer wall [m/s]: 0 for hole or casing, the pipe velocity for a string interior.</summary>
+        public double OuterWallVelocity { get; init; }
+
+        /// <summary>Axial velocity of the string outer surface in an annulus [m/s]; unused for a pipe.</summary>
+        public double InnerWallVelocity { get; init; }
+
+        /// <summary>Fluid density [kg/m³].</summary>
+        public double Density { get; init; }
+
+        /// <summary>Pipe inner diameter, or hole or casing inner diameter [m].</summary>
+        public double OuterDiameter { get; init; }
+
+        /// <summary>0 for a pipe; string outer diameter for an annulus [m].</summary>
+        public double InnerDiameter { get; init; }
+
+        /// <summary>Wall roughness [m].</summary>
+        public double Roughness { get; init; }
+
+        public IRheologyModel Rheology { get; init; }
+    }
+
+    /// <summary>
+    /// Wall shear stresses of a cross-section. Positive stresses drag the fluid towards negative s. The
+    /// inner-wall stress is also the fluid drag on the string.
+    /// </summary>
+    /// <param name="InnerWall">Stress on the inner wall (string outer surface) of an annulus [Pa]; 0 for a pipe.</param>
+    /// <param name="OuterWall">Stress on the outer wall: pipe wall, hole or casing [Pa].</param>
+    /// <param name="Regime">Flow regime.</param>
+    public readonly record struct WallShearStresses(double InnerWall, double OuterWall, FlowRegime Regime);
+
+    /// <summary>
+    /// Wall shear stress of a pipe or annulus section whose walls may move axially (eq. 21–23 and
+    /// section 3.4 of Cayeux, OMAE2026-176602). The core turns the stresses into the friction force per
+    /// unit volume F_w = (τ_i·P_i + τ_o·P_o)/A.
+    /// </summary>
+    /// <remarks>
+    /// Contract: the stresses change sign when the bulk and wall velocities all change sign; they vanish
+    /// when the walls move with the bulk velocity; with stationary walls their magnitude does not
+    /// decrease with |u|; they are continuous across regime changes.
+    /// </remarks>
+    public interface IWallFrictionModel
+    {
+        WallShearStresses Evaluate(in WallFrictionContext context);
+    }
+}

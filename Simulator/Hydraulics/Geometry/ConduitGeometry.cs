@@ -1,0 +1,79 @@
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+
+namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
+{
+    /// <summary>
+    /// Geometry of one conduit branch: a constant cross-section (pipe or concentric annulus) along a flow path
+    /// whose true vertical depth z(s) may vary. Area changes are not part of a conduit; they happen at the
+    /// series nodes between conduits, so the area term of s₁ (eq. 31) vanishes inside a conduit.
+    /// </summary>
+    public sealed class ConduitGeometry
+    {
+        /// <param name="path">Abscissa from the inlet (s = 0) to the outlet (s = L) and z(s).</param>
+        /// <param name="crossSection">Pipe or annulus.</param>
+        /// <param name="outerDiameter">Pipe inner diameter, or hole or casing inner diameter [m].</param>
+        /// <param name="innerDiameter">0 for a pipe; string outer diameter for an annulus [m].</param>
+        /// <param name="roughness">Wall roughness [m].</param>
+        public ConduitGeometry(FlowPath path, FlowGeometry crossSection, double outerDiameter, double innerDiameter, double roughness)
+        {
+            Path = path ?? throw new ArgumentNullException(nameof(path));
+            if (!(path.Length > 0.0))
+                throw new ArgumentOutOfRangeException(nameof(path), "A conduit must have a positive length.");
+            if (!(outerDiameter > 0.0) || double.IsInfinity(outerDiameter))
+                throw new ArgumentOutOfRangeException(nameof(outerDiameter), "The outer diameter must be positive and finite.");
+            if (crossSection == FlowGeometry.Pipe && innerDiameter != 0.0)
+                throw new ArgumentOutOfRangeException(nameof(innerDiameter), "A pipe has no inner diameter.");
+            if (crossSection == FlowGeometry.Annulus && (!(innerDiameter > 0.0) || !(innerDiameter < outerDiameter)))
+                throw new ArgumentOutOfRangeException(nameof(innerDiameter), "The inner diameter of an annulus must lie strictly between 0 and the outer diameter.");
+            if (!(roughness >= 0.0) || double.IsInfinity(roughness))
+                throw new ArgumentOutOfRangeException(nameof(roughness), "The roughness must be non-negative and finite.");
+
+            CrossSection = crossSection;
+            OuterDiameter = outerDiameter;
+            InnerDiameter = innerDiameter;
+            Roughness = roughness;
+            Area = 0.25 * Math.PI * (outerDiameter * outerDiameter - innerDiameter * innerDiameter);
+            OuterPerimeter = Math.PI * outerDiameter;
+            InnerPerimeter = Math.PI * innerDiameter;
+            HydraulicDiameter = outerDiameter - innerDiameter;
+        }
+
+        /// <summary>Circular pipe of inner diameter <paramref name="diameter"/> [m].</summary>
+        public static ConduitGeometry Pipe(FlowPath path, double diameter, double roughness) =>
+            new(path, FlowGeometry.Pipe, diameter, 0.0, roughness);
+
+        /// <summary>Concentric annulus between diameters <paramref name="innerDiameter"/> and <paramref name="outerDiameter"/> [m].</summary>
+        public static ConduitGeometry Annulus(FlowPath path, double outerDiameter, double innerDiameter, double roughness) =>
+            new(path, FlowGeometry.Annulus, outerDiameter, innerDiameter, roughness);
+
+        /// <summary>Abscissa and true vertical depth along the conduit.</summary>
+        public FlowPath Path { get; }
+
+        /// <summary>L [m].</summary>
+        public double Length => Path.Length;
+
+        public FlowGeometry CrossSection { get; }
+
+        /// <summary>Pipe inner diameter, or hole or casing inner diameter [m].</summary>
+        public double OuterDiameter { get; }
+
+        /// <summary>0 for a pipe; string outer diameter for an annulus [m].</summary>
+        public double InnerDiameter { get; }
+
+        /// <summary>Wall roughness [m].</summary>
+        public double Roughness { get; }
+
+        /// <summary>Flow area A [m²].</summary>
+        public double Area { get; }
+
+        /// <summary>Wetted perimeter of the outer wall P_o [m].</summary>
+        public double OuterPerimeter { get; }
+
+        /// <summary>Wetted perimeter of the inner wall P_i [m]; 0 for a pipe.</summary>
+        public double InnerPerimeter { get; }
+
+        /// <summary>D_h = 4A/(P_o + P_i) = D_o − D_i [m].</summary>
+        public double HydraulicDiameter { get; }
+    }
+}

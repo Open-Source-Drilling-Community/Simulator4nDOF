@@ -88504,6 +88504,9 @@
           "MinimumAxialElementLength": {
             "type": "number",
             "format": "double"
+          },
+          "HydraulicCouplingMode": {
+            "$ref": "#/components/schemas/HydraulicCouplingMode"
           }
         }
       },
@@ -88569,6 +88572,15 @@
             "$ref": "#/components/schemas/SolverType"
           }
         }
+      },
+      "HydraulicCouplingMode": {
+        "enum": [
+          "Off",
+          "Uncoupled",
+          "OneWay",
+          "TwoWay"
+        ],
+        "type": "string"
       },
       "InitialValues": {
         "type": "object",

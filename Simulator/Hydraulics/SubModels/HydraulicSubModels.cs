@@ -1,0 +1,38 @@
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Thermal;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+
+namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
+{
+    /// <summary>
+    /// The closure laws selected for a hydraulic branch (section 4.4 of the integration plan). The solver
+    /// sees these interfaces only. Tests build the container by hand; a factory reading the configuration
+    /// comes with stage 5.
+    /// </summary>
+    public sealed class HydraulicSubModels
+    {
+        /// <summary>Liquid equation of state ρ(p, T).</summary>
+        public required ILiquidPvtModel LiquidPvt { get; init; }
+
+        /// <summary>Sound speed from the PVT state.</summary>
+        public required ISoundSpeedModel SoundSpeed { get; init; }
+
+        /// <summary>Rheology at the local pressure and temperature.</summary>
+        public required IRheologyProvider Rheology { get; init; }
+
+        /// <summary>Wall friction of pipe sections.</summary>
+        public required IWallFrictionModel PipeFriction { get; init; }
+
+        /// <summary>Wall friction of annular sections.</summary>
+        public required IWallFrictionModel AnnulusFriction { get; init; }
+
+        /// <summary>Temperature field.</summary>
+        public required IThermalModel Thermal { get; init; }
+
+        /// <summary>The friction law that applies to a cross-section.</summary>
+        public IWallFrictionModel FrictionFor(FlowGeometry geometry) =>
+            geometry == FlowGeometry.Annulus ? AnnulusFriction : PipeFriction;
+    }
+}

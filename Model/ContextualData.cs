@@ -14,7 +14,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public Guid? RigID { get; set; } = null;
         public Guid? GeothermalPropertiesID { get; set; } = null;        
         public int? CasingID { get; set; } = null;
-        public double Temperature { get; set; } = 293;
+        public double Temperature { get; set; } = 293;                 // [K] mud temperature at the pump suction
         public double WellheadPressure { get; set; } = 100_000;
         public double SurfacePipePressure { get; set; } = 100_000;
         public SolverType SolverType { get; set; }
