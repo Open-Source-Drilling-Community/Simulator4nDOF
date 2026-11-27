@@ -82,6 +82,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         }
         
         /// <summary>
+        /// Bottom MD [m] of each casing or hole section, from top to bottom, with accumulated depths; the
+        /// diameter changes there. Below the last one the hole has the bit diameter.
+        /// </summary>
+        public IReadOnlyList<double> SectionBottomDepths => sectionBottomDepth;
+
+        /// <summary>
         /// Inner diameter [m] of the casing or hole at any measured depth [m]. Above the first section it
         /// is the diameter of the first section, and below the last one it is the bit diameter, as at the
         /// nodes. At the boundary between two sections it is the diameter of the upper one.

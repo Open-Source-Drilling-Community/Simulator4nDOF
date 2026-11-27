@@ -1,3 +1,5 @@
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedElements;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
@@ -107,5 +109,36 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
     public class LinearResistanceElementContract : LumpedHydraulicElementContract
     {
         protected override ILumpedHydraulicElement CreateElement() => new LinearResistanceElement(5.0e8);
+    }
+
+    /// <summary>Bit nozzles: the regularised orifice law of eq. (96).</summary>
+    public class OrificeContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() => new Orifice(4.3e-4);
+    }
+
+    /// <summary>Tool with two pressure-loss constants; the threshold flow rate lies away from the sampled points.</summary>
+    public class ToolPressureLossContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() => new ToolPressureLoss(1.35e9, 1.2e9, 0.0123, 0.04);
+    }
+
+    /// <summary>Geometric friction of a short annular passage, laminar to turbulent over the sampled pressures.</summary>
+    public class ConduitFrictionElementContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() =>
+            new ConduitFrictionElement(FlowGeometry.Annulus, 0.2159, 0.1714, 9.5, 4.6e-5,
+                new NewtonianWallFriction(), new ConstantRheologyProvider(new NewtonianRheology(0.02)), 0.1);
+    }
+
+    /// <summary>A tool and a friction passage in series.</summary>
+    public class SeriesElementContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() => new SeriesElement(new ResistanceElement[]
+        {
+            new ToolPressureLoss(1.35e9, 1.2e9, 0.0123, 0.04),
+            new ConduitFrictionElement(FlowGeometry.Pipe, 0.0714, 0.0, 2.15, 4.6e-5,
+                new NewtonianWallFriction(), new ConstantRheologyProvider(new NewtonianRheology(0.02)))
+        });
     }
 }

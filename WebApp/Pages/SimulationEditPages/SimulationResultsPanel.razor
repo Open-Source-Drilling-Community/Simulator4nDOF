@@ -9,7 +9,7 @@
 @*<MudText Class="mt-4 mb-4" Typo="Typo.h6">Simulation results</MudText>*@
 <MudLayout>
 
-    @if (activeTab == 0 || activeTab == 2)
+    @if (activeTab == 0 || activeTab == 2 || activeTab == 3)
     {
         <MudPaper Elevation="1" Class="pa-3 mb-2">
             <MudGrid AlignItems="AlignItems.Center" Spacing="2">
@@ -210,6 +210,45 @@
                 </MudItem>
                 <MudItem xs="6">
                     <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_sensorTorqueLayout" @bind-Data="_sensorTorqueTraces" @ref="_sensorTorqueChart" />
+                </MudItem>
+            </MudGrid>
+        </MudTabPanel>
+        <MudTabPanel Text="Hydraulics">
+            @if (!HasHydraulicResults)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true">
+                    No hydraulic results: set the hydraulic coupling mode to Uncoupled in the configuration, and the flow rates in the set points.
+                </MudAlert>
+            }
+            else
+            {
+                <MudPaper Elevation="0" Class="pa-1 mb-2">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">Profiles at t = @selectedProfileTime.ToString("F2") s; pressures are gauge pressures</MudText>
+                    <MudSlider T="double" Value="@selectedProfileIndex" ValueChanged="OnProfileIndexChanged"
+                               Min="0" Max="@((Results?.Profiles?.Count ?? 1) - 1)" Step="1" Immediate="true" Color="Color.Primary" Style="max-width: 400px;" />
+                </MudPaper>
+            }
+            <MudGrid>
+                <MudItem xs="6">
+                    <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_hydraulicPressureLayout" @bind-Data="_hydraulicPressureTraces" @ref="_hydraulicPressureChart" />
+                </MudItem>
+                <MudItem xs="6">
+                    <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_ecdLayout" @bind-Data="_ecdTraces" @ref="_ecdChart" />
+                </MudItem>
+                <MudItem xs="6">
+                    <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_flowRateLayout" @bind-Data="_flowRateTraces" @ref="_flowRateChart" />
+                </MudItem>
+                <MudItem xs="6">
+                    <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_pitVolumeLayout" @bind-Data="_pitVolumeTraces" @ref="_pitVolumeChart" />
+                </MudItem>
+                <MudItem xs="6">
+                    <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_bitPressureDropLayout" @bind-Data="_bitPressureDropTraces" @ref="_bitPressureDropChart" />
+                </MudItem>
+                <MudItem xs="3">
+                    <PlotlyChart style="height: 50vh; min-height: 200px; width: 100%" @bind-Config="_config" @bind-Layout="_pressureProfileLayout" @bind-Data="_pressureProfileTraces" @ref="_pressureProfileChart" />
+                </MudItem>
+                <MudItem xs="3">
+                    <PlotlyChart style="height: 50vh; min-height: 200px; width: 100%" @bind-Config="_config" @bind-Layout="_ecdProfileLayout" @bind-Data="_ecdProfileTraces" @ref="_ecdProfileChart" />
                 </MudItem>
             </MudGrid>
         </MudTabPanel>
@@ -671,6 +710,42 @@
     private PlotlyChart _sensorTorqueChart;
     private Layout _sensorTorqueLayout = new Layout();
 
+    // Hydraulic charts (transient hydraulic model, coupling mode Uncoupled)
+    private const double AtmosphericPressure = 101325.0;   // [Pa] pressures are shown as gauge pressures
+    private bool HasHydraulicResults => (Results?.Scalars?.TopOfStringPressure?.Count ?? 0) > 0;
+
+    IList<ITrace> _hydraulicPressureTraces = new List<ITrace>();
+    IList<ITrace> _ecdTraces = new List<ITrace>();
+    IList<ITrace> _flowRateTraces = new List<ITrace>();
+    IList<ITrace> _pitVolumeTraces = new List<ITrace>();
+    IList<ITrace> _bitPressureDropTraces = new List<ITrace>();
+    IList<ITrace> _pressureProfileTraces = new List<ITrace>();
+    IList<ITrace> _ecdProfileTraces = new List<ITrace>();
+    ITrace _sppTrace = new Scatter() { Name = "SPP", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _bhpTrace = new Scatter() { Name = "BHP", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _ecdTrace = new Scatter() { Name = "ECD at bit", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _flowInTrace = new Scatter() { Name = "In", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _flowOutTrace = new Scatter() { Name = "Out", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _pitVolumeTrace = new Scatter() { Name = "Pit gain", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _bitPressureDropTrace = new Scatter() { Name = "Bit Δp", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _stringPressureProfileTrace = new Scatter() { Name = "String", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _annulusPressureProfileTrace = new Scatter() { Name = "Annulus", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    ITrace _ecdProfileTrace = new Scatter() { Name = "Annulus ECD", Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    private PlotlyChart _hydraulicPressureChart;
+    private Layout _hydraulicPressureLayout = new Layout();
+    private PlotlyChart _ecdChart;
+    private Layout _ecdLayout = new Layout();
+    private PlotlyChart _flowRateChart;
+    private Layout _flowRateLayout = new Layout();
+    private PlotlyChart _pitVolumeChart;
+    private Layout _pitVolumeLayout = new Layout();
+    private PlotlyChart _bitPressureDropChart;
+    private Layout _bitPressureDropLayout = new Layout();
+    private PlotlyChart _pressureProfileChart;
+    private Layout _pressureProfileLayout = new Layout();
+    private PlotlyChart _ecdProfileChart;
+    private Layout _ecdProfileLayout = new Layout();
+
     public async Task Refresh()
     {
         if (Results != null)
@@ -834,6 +909,16 @@
         _sensorBendingMomentTraces.Add(_sensorBendingMomentYTrace);
         _sensorTensionTraces.Add(_sensorTensionTrace);
         _sensorTorqueTraces.Add(_sensorTorqueTrace);
+        _hydraulicPressureTraces.Add(_sppTrace);
+        _hydraulicPressureTraces.Add(_bhpTrace);
+        _ecdTraces.Add(_ecdTrace);
+        _flowRateTraces.Add(_flowInTrace);
+        _flowRateTraces.Add(_flowOutTrace);
+        _pitVolumeTraces.Add(_pitVolumeTrace);
+        _bitPressureDropTraces.Add(_bitPressureDropTrace);
+        _pressureProfileTraces.Add(_stringPressureProfileTrace);
+        _pressureProfileTraces.Add(_annulusPressureProfileTrace);
+        _ecdProfileTraces.Add(_ecdProfileTrace);
 
         CreateLayouts();
         if (Results?.Scalars?.Time?.Count > 0)
@@ -1324,6 +1409,83 @@
             _sensorBendingMomentLayout = CreateLayoutTimeBased("Time", "Bending moment [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.TorqueDrilling) + "]", false);
             _sensorTensionLayout = CreateLayoutTimeBased("Time", "Tension [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.ForceDrilling) + "]", false);
             _sensorTorqueLayout = CreateLayoutTimeBased("Time", "Torque [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.TorqueDrilling) + "]", false);
+
+            // Hydraulic layouts
+            string pressureUnit = Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.PressureDrilling);
+            string densityUnit = Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.MassDensityDrilling);
+            _hydraulicPressureLayout = CreateLayoutTimeBased("Time", "Pressure, gauge [" + pressureUnit + "]", false);
+            _ecdLayout = CreateLayoutTimeBased("Time", "ECD at bit [" + densityUnit + "]", false);
+            _flowRateLayout = CreateLayoutTimeBased("Time", "Flow rate [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling) + "]", false);
+            _pitVolumeLayout = CreateLayoutTimeBased("Time", "Pit volume change [" + Parent.GetUnitLabel(BasePhysicalQuantity.QuantityEnum.Volume) + "]", false);
+            _bitPressureDropLayout = CreateLayoutTimeBased("Time", "Bit pressure drop [" + pressureUnit + "]", false);
+            _pressureProfileLayout = CreateLayoutDepthBasedWithLegend("Pressure, gauge [" + pressureUnit + "]", "Measured depth [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.DepthDrilling) + "]", null, 0.0001, null, marginDepth);
+            _ecdProfileLayout = CreateLayoutDepthBased("Annulus ECD [" + densityUnit + "]", "Measured depth [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.DepthDrilling) + "]", null, 0.0001, null, marginDepth);
+        }
+    }
+
+    /// <summary>Draws the hydraulic tab: time series between the start and end indices, profiles at the selected time.</summary>
+    private async Task DrawHydraulicsAsync(CancellationToken ct)
+    {
+        if (Parent == null || Results?.Scalars == null || !HasHydraulicResults)
+            return;
+        var scalars = Results.Scalars;
+        int count = new[] { scalars.Time.Count, scalars.TopOfStringPressure.Count, scalars.BottomholePressure?.Count ?? 0, scalars.ECDAtBit?.Count ?? 0,
+                            scalars.FlowRateIn?.Count ?? 0, scalars.FlowRateOut?.Count ?? 0, scalars.PitVolumeChange?.Count ?? 0, scalars.BitPressureDrop?.Count ?? 0 }.Min();
+        var x = new List<object>();
+        var spp = new List<object>();
+        var bhp = new List<object>();
+        var ecd = new List<object>();
+        var flowIn = new List<object>();
+        var flowOut = new List<object>();
+        var pit = new List<object>();
+        var bitDrop = new List<object>();
+        for (int i = (int)startIndex; i <= endIndex && i < count; i++)
+        {
+            x.Add(scalars.Time.ElementAt(i));
+            spp.Add(Parent.FromSI(scalars.TopOfStringPressure.ElementAt(i) - AtmosphericPressure, DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
+            bhp.Add(Parent.FromSI(scalars.BottomholePressure.ElementAt(i) - AtmosphericPressure, DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
+            ecd.Add(Parent.FromSI(scalars.ECDAtBit.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.MassDensityDrilling));
+            flowIn.Add(Parent.FromSI(scalars.FlowRateIn.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling));
+            flowOut.Add(Parent.FromSI(scalars.FlowRateOut.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling));
+            pit.Add(Parent.FromSI(scalars.PitVolumeChange.ElementAt(i), BasePhysicalQuantity.QuantityEnum.Volume));
+            bitDrop.Add(Parent.FromSI(scalars.BitPressureDrop.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
+        }
+        ((Scatter)_sppTrace).X = x; ((Scatter)_sppTrace).Y = spp;
+        ((Scatter)_bhpTrace).X = x; ((Scatter)_bhpTrace).Y = bhp;
+        ((Scatter)_ecdTrace).X = x; ((Scatter)_ecdTrace).Y = ecd;
+        ((Scatter)_flowInTrace).X = x; ((Scatter)_flowInTrace).Y = flowIn;
+        ((Scatter)_flowOutTrace).X = x; ((Scatter)_flowOutTrace).Y = flowOut;
+        ((Scatter)_pitVolumeTrace).X = x; ((Scatter)_pitVolumeTrace).Y = pit;
+        ((Scatter)_bitPressureDropTrace).X = x; ((Scatter)_bitPressureDropTrace).Y = bitDrop;
+
+        // Profiles at the selected time, at the string node depths
+        var stringPressure = new List<object>();
+        var annulusPressure = new List<object>();
+        var annulusEcd = new List<object>();
+        var depths = new List<object>();
+        if (Results.Profiles != null && Results.Profiles.Count > 0)
+        {
+            int index = Math.Clamp(selectedProfileIndex, 0, Results.Profiles.Count - 1);
+            var profile = Results.Profiles.ElementAt(index);
+            selectedProfileTime = profile.Time;
+            int points = new[] { profile.Depth?.Count ?? 0, profile.StringPressure?.Count ?? 0, profile.AnnulusPressure?.Count ?? 0, profile.AnnulusECD?.Count ?? 0 }.Min();
+            for (int i = 0; i < points; i++)
+            {
+                depths.Add(Parent.FromSI(profile.Depth.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.DepthDrilling));
+                stringPressure.Add(Parent.FromSI(profile.StringPressure.ElementAt(i) - AtmosphericPressure, DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
+                annulusPressure.Add(Parent.FromSI(profile.AnnulusPressure.ElementAt(i) - AtmosphericPressure, DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
+                annulusEcd.Add(Parent.FromSI(profile.AnnulusECD.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.MassDensityDrilling));
+            }
+        }
+        ((Scatter)_stringPressureProfileTrace).X = stringPressure; ((Scatter)_stringPressureProfileTrace).Y = depths;
+        ((Scatter)_annulusPressureProfileTrace).X = annulusPressure; ((Scatter)_annulusPressureProfileTrace).Y = depths;
+        ((Scatter)_ecdProfileTrace).X = annulusEcd; ((Scatter)_ecdProfileTrace).Y = depths;
+
+        if (ct.IsCancellationRequested) return;
+        foreach (var chart in new[] { _hydraulicPressureChart, _ecdChart, _flowRateChart, _pitVolumeChart, _bitPressureDropChart, _pressureProfileChart, _ecdProfileChart })
+        {
+            if (chart != null)
+                await InvokeAsync(async () => await chart.React());
         }
     }
 
@@ -2296,6 +2458,10 @@
                             await InvokeAsync(async () => await _sensorTensionChart.React());
                         if (_sensorTorqueChart != null)
                             await InvokeAsync(async () => await _sensorTorqueChart.React());
+                    }
+                    else if (activeTab == 3)
+                    {
+                        await DrawHydraulicsAsync(ct);
                     }
 
                 }

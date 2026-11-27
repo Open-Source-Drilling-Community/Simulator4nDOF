@@ -83,7 +83,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public required double BitRadius;
         public BitRockModelEnum BitRockModelEnum { get; set; } = BitRockModelEnum.Detournay;
         public SolverType SolverType { get; set; }
-        public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off; // transient hydraulic model; not used yet
+
+        // Transient hydraulic model (Simulator/Hydraulics): Off, or Uncoupled with the geometry of the initial
+        // configuration and no exchange with the mechanics. OneWay and TwoWay come with later stages.
+        public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
+        public double HydraulicGridLength = 0;                       // [m] largest grid spacing (0 - derived from the time step)
+        public double HydraulicPumpRampTime = 5;                     // [s] time for the pump rate to move between set points
+        public double BitNozzleDischargeCoefficient = 0.95;          // [-]
+        public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
+        public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        public double FlowRate;                                      // [m3/s] pump rate of the first set point, at pump-suction conditions
+        public double SurfaceBackPressure;                           // [Pa] back pressure of the first set point
     }
 
 }

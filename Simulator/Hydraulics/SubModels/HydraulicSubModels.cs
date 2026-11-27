@@ -31,6 +31,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         /// <summary>Temperature field.</summary>
         public required IThermalModel Thermal { get; init; }
 
+        /// <summary>
+        /// Vapour pressure of the liquid [Pa], the floor of the pressure: below it the liquid column separates
+        /// and a vapour cavity forms (discrete vapour cavity model, see <c>ConduitBranch</c>).
+        /// </summary>
+        public double VapourPressure { get; init; } = HydraulicConventions.DefaultVapourPressure;
+
         /// <summary>The friction law that applies to a cross-section.</summary>
         public IWallFrictionModel FrictionFor(FlowGeometry geometry) =>
             geometry == FlowGeometry.Annulus ? AnnulusFriction : PipeFriction;

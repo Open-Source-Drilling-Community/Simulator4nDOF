@@ -29,5 +29,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public List<double> Azimuth { get; set; } = new List<double>() { };
         public List<double> Curvature { get; set; } = new List<double>() { };
         public List<double> BuildUpRate { get; set; } = new List<double>() { };
+
+        // Transient hydraulic model, at the depths of Depth; empty when Config.HydraulicCouplingMode is Off
+        public List<double> StringPressure { get; set; } = new List<double>() { };    // [Pa] absolute
+        public List<double> AnnulusPressure { get; set; } = new List<double>() { };   // [Pa] absolute
+        public List<double> AnnulusECD { get; set; } = new List<double>() { };        // [kg/m3]; above 10 m TVD, where it is not defined, the value at the shallowest depth where it is
+        public List<double> StringVelocity { get; set; } = new List<double>() { };    // [m/s] positive downwards
+        public List<double> AnnulusVelocity { get; set; } = new List<double>() { };   // [m/s] positive upwards
+        public List<double> StringDensity { get; set; } = new List<double>() { };     // [kg/m3]
+        public List<double> AnnulusDensity { get; set; } = new List<double>() { };    // [kg/m3]
     }
 }

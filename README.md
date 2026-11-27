@@ -8,6 +8,33 @@ Every model is defined as a variation of IModel< ModelType > interaface. In this
 
 An ODE solver option requires a model input. It is when the accelerations are calculated. This choice was made to facilitate the addition of new solvers/models.
 
+## Transient hydraulic model
+
+Next to the mechanics, the simulator can run a transient hydraulic model of the circulation system, based on E. Cayeux, *Multi-component, multi-phase, transient hydraulic model based on the method of characteristics* (OMAE2026-176602). It is switched on by `Config.HydraulicCouplingMode`:
+
+- `Off` (default): no hydraulic model; the mechanics uses the static flow model, as before.
+- `Uncoupled`: the hydraulic model runs over every outer step, driven by the `FlowRate` (pump rate at pump-suction conditions) and `SurfaceBackPressure` set points. Nothing is exchanged with the mechanics, whose results are unchanged.
+- `OneWay` and `TwoWay` (the drill string driving the hydraulics, and back) are not implemented yet and are rejected.
+
+What it models:
+
+- The U-tube of the well: the string interior from the pump, the bit nozzles, the annulus up to the wellhead at MD 0, and the open hole below the bit.
+- The geometry comes from the raw drill-string parts, the casing and hole sizes and the trajectory, at the initial position of the string. Tool joints are distributed minor losses. Components too short to resolve are lumped: tools by their pressure-loss constants when given, otherwise by geometric friction.
+- One liquid, with the polynomial PVT law of the drilling fluid and the geothermal temperature profile.
+- Newtonian wall friction (`Config.HydraulicViscosity`): laminar, Colebrook–White, and a blend between them.
+- Column separation at the vapour pressure (discrete vapour cavity model), for example when the mud free-falls after the pumps stop.
+
+The results are `Scalars.TopOfStringPressure` (the SPP until surface lines are modelled), `BottomholePressure` (annulus at the bit), `ECDAtBit`, `FlowRateIn`, `FlowRateOut`, `BitPressureDrop` and `PitVolumeChange`. The profiles are `StringPressure`, `AnnulusPressure`, `AnnulusECD`, velocities and densities at the depths of `Profiles.Depth`. Pressures are absolute; the web app shows them as gauge pressures in its Hydraulics tab.
+
+The code is in `Simulator/Hydraulics`:
+
+- `Network`: method of characteristics on conduit branches, nodes, lumped links and their Newton cluster solver, the steady-state march, and the `CirculationSystem` that builds the well's network.
+- `Geometry`: string and annulus geometry.
+- `SubModels`: the closure laws behind interfaces (PVT, sound speed, rheology, wall friction, temperature).
+- `HydraulicModel.cs`: the facade used by `Solver`.
+
+The tests are in `SimulatorTest/Hydraulics`. Non-Newtonian rheology and its wall friction (stage 4 of the integration plan) are placeholders: selecting another model than `Newtonian` is rejected.
+
 # Solution architecture
 
 The solution is composed of:

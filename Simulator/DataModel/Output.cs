@@ -2,6 +2,8 @@
 using static NORCE.Drilling.Simulator4nDOF.Simulator.Utilities;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel;
 
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics;
+
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
 {
     public class Output
@@ -66,6 +68,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         private int queueSize;
 
         public bool SimulationHealthy;
+
+        /// <summary>The transient hydraulic model, read for its outputs; null in hydraulic coupling mode Off.</summary>
+        public HydraulicModel? Hydraulics;
         public Output(in SimulationParameters parameters, in Configuration config)
         {
             NormalForceProfileStiffString = Vector<double>.Build.Dense(parameters.NumberOfElements);
