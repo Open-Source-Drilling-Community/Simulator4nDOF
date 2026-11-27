@@ -29,7 +29,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
 
         private static GaussianDrillingProperty Value(double mean) => new() { GaussianValue = new GaussianDistribution { Mean = mean } };
 
-        private static DrillStringComponentPart Part(string name, double length, double outer, double inner) => new()
+        internal static DrillStringComponentPart Part(string name, double length, double outer, double inner) => new()
         {
             Name = name,
             TotalLength = length,
@@ -42,7 +42,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             FirstCrossSectionTorsionalInertia = Math.PI / 32.0 * (Math.Pow(outer, 4) - Math.Pow(inner, 4))
         };
 
-        private static DrillStringSection Section(string name, int count, DrillStringComponentTypes type, params DrillStringComponentPart[] parts) => new()
+        internal static DrillStringSection Section(string name, int count, DrillStringComponentTypes type, params DrillStringComponentPart[] parts) => new()
         {
             Name = name,
             Count = count,

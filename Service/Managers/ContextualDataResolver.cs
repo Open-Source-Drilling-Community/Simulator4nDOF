@@ -485,7 +485,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
 
         private static double ResolveBitRadius(DrillString drillString)
         {
+            // Bits of the sections that are in the string: a section with Count = 0 is left out of the model
             var bitOuterDiameter = drillString.DrillStringSectionList?
+                .Where(section => section.Count > 0)
                 .SelectMany(section => section.SectionComponentList ?? Enumerable.Empty<DrillStringComponent>())
                 .Where(component => component.Type == DrillStringComponentTypes.Bit)
                 .SelectMany(component => component.PartList ?? Enumerable.Empty<DrillStringComponentPart>())

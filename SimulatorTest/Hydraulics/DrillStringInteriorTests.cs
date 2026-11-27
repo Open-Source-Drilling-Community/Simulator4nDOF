@@ -1,5 +1,6 @@
 using NORCE.Drilling.Simulator4nDOF.ModelShared;
 using NORCE.Drilling.Simulator4nDOF.Simulator;
+using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network;
@@ -93,6 +94,62 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             var a = DrillStringHydraulicGeometry.FromDrillString(bitFirst, HydraulicFixtures.BitDepth, 0.0);
             var b = DrillStringHydraulicGeometry.FromDrillString(topFirst, HydraulicFixtures.BitDepth, 0.0);
             Assert.That(b.Components.Select(c => (c.Type, c.TopDepth, c.BottomDepth)), Is.EqualTo(a.Components.Select(c => (c.Type, c.TopDepth, c.BottomDepth))));
+        }
+
+        /// <summary>The fixture string with a 1.2-m crossover section, repeated <paramref name="count"/> times, between the MWD and the collars.</summary>
+        private static DrillString WithCrossoverSection(int count)
+        {
+            DrillString drillString = HydraulicFixtures.DrillString();
+            DrillStringComponentPart crossover = HydraulicFixtures.Part("Crossover", 1.2, 0.2, 0.05);
+            crossover.PressureLossConstantLowFlowRate = 5e8;
+            var sections = drillString.DrillStringSectionList.ToList();
+            sections.Insert(3, HydraulicFixtures.Section("Crossover", count, DrillStringComponentTypes.Other, crossover));
+            drillString.DrillStringSectionList = sections;
+            return drillString;
+        }
+
+        [Test]
+        public void SectionsRepeatedZeroTimesAreLeftOutOfTheHydraulicString()
+        {
+            static IEnumerable<(DrillStringComponentTypes, double, double, double, double?)> Describe(DrillStringHydraulicGeometry geometry) =>
+                geometry.Components.Select(c => (c.Type, c.TopDepth, c.BottomDepth, c.InnerDiameter, c.LowFlowRateConstant));
+            DrillStringHydraulicGeometry without = HydraulicFixtures.StringGeometry();
+            DrillStringHydraulicGeometry zero = DrillStringHydraulicGeometry.FromDrillString(WithCrossoverSection(0), HydraulicFixtures.BitDepth, 0.0);
+            DrillStringHydraulicGeometry once = DrillStringHydraulicGeometry.FromDrillString(WithCrossoverSection(1), HydraulicFixtures.BitDepth, 0.0);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Describe(zero), Is.EqualTo(Describe(without)), "Count = 0: the section is not in the string");
+                Assert.That(once.Components.Count(c => c.Type == DrillStringComponentTypes.Other), Is.EqualTo(1), "Count = 1: the section is in the string");
+            });
+        }
+
+        [Test]
+        public void SectionsRepeatedZeroTimesAreLeftOutOfTheMechanicalString()
+        {
+            var without = new SimulatorDrillString(HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off));
+            var configuration = HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off);
+            configuration.DrillString = WithCrossoverSection(0);
+            var zero = new SimulatorDrillString(configuration);
+            Assert.Multiple(() =>
+            {
+                Assert.That(zero.ElementLength, Is.EqualTo(without.ElementLength), "no zero-length element for the section");
+                Assert.That(zero.ElementArea, Is.EqualTo(without.ElementArea));
+                Assert.That(zero.ElementDensity, Is.EqualTo(without.ElementDensity));
+                Assert.That(zero.ElementYoungModuli, Is.EqualTo(without.ElementYoungModuli));
+                Assert.That(zero.ElementPolarInertia, Is.EqualTo(without.ElementPolarInertia));
+            });
+        }
+
+        [Test]
+        public void ANegativeSectionCountIsRejected()
+        {
+            var configuration = HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off);
+            configuration.DrillString = WithCrossoverSection(-1);
+            Assert.Multiple(() =>
+            {
+                Assert.Throws<ArgumentException>(() => DrillStringHydraulicGeometry.FromDrillString(configuration.DrillString, HydraulicFixtures.BitDepth, 0.0));
+                Assert.Throws<ArgumentException>(() => new SimulatorDrillString(configuration));
+            });
         }
 
         [Test]
@@ -393,6 +450,37 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 Assert.That(above, Is.EqualTo(below).Within(1e-6 * below));
                 Assert.That(tool.PressureLoss(1500.0 * 0.01, context).PressureLoss, Is.EqualTo(1.35e9 * 1e-4).Within(1e-3 * 1.35e5), "C_low·Q² below the threshold");
                 Assert.That(tool.PressureLoss(-1500.0 * 0.01, context).PressureLoss, Is.EqualTo(-1.35e9 * 1e-4).Within(1e-3 * 1.35e5), "odd in the flow");
+            });
+        }
+
+        [Test]
+        public void ToolLossKeepsAPositiveSlopeWhateverTheThreshold()
+        {
+            const double density = 1500.0;
+            var context = new LumpedElementContext { Pressure1 = 2e7, Pressure2 = 2e7, Density = density, Temperature = 330.0 };
+            // The smallest slope dR/dṁ that the regularisation allows: min(C_low, C_high)·Q_ε/ρ
+            double minimumSlope = 1.2e9 * ToolPressureLoss.DefaultRegularizationFlowRate / density;
+            Assert.Multiple(() =>
+            {
+                foreach (double threshold in new[] { 0.0, 1e-6, 0.02 })
+                {
+                    var tool = new ToolPressureLoss(1.35e9, 1.2e9, threshold);
+                    foreach (double flowRate in new[] { 1e-7, 1e-5, 1e-3, 0.03 })
+                        Assert.That(tool.PressureLoss(density * flowRate, context).Derivative, Is.GreaterThanOrEqualTo(minimumSlope * (1.0 - 1e-12)), $"slope at Q = {flowRate} m³/s, Q_t = {threshold} m³/s");
+                    // A loss of 1 Pa, in the nearly linear part of the law, is inverted to the mass rate that gives it
+                    LumpedElementFlow flow = tool.Evaluate(new LumpedElementContext { Pressure1 = 2e7 + 1.0, Pressure2 = 2e7, Density = density, Temperature = 330.0 });
+                    Assert.That(tool.PressureLoss(flow.MassRate, context).PressureLoss, Is.EqualTo(1.0).Within(1e-6), $"R(ṁ(Δp)) = Δp for Q_t = {threshold} m³/s");
+                }
+            });
+        }
+
+        [Test]
+        public void ToolLossNeedsAPositiveConstantAboveItsThreshold()
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => new ToolPressureLoss(1.35e9, 0.0, 0.02), "a law flat above the threshold has no inverse");
+                Assert.DoesNotThrow(() => new ToolPressureLoss(1.35e9, null, 0.02), "a missing C_high means C_low above the threshold too");
             });
         }
 
