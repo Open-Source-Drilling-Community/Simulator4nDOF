@@ -63,6 +63,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 _ => throw new ArgumentException($"Unknown SolverType: {simulationParameters.SolverType}")
             };
 
+            // Transient hydraulic model, unless it is switched off: the U-tube of the well is built from this
+            // initial configuration (string, bit and hole depths, wellbore, fluid, first set point) and starts in
+            // steady circulation. Output keeps a reference to it so that the service can log the hydraulic
+            // scalars and profiles together with those of the mechanics.
             if (configuration.HydraulicCouplingMode != HydraulicCouplingMode.Off)
             {
                 hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore);
@@ -125,7 +129,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             // Uncoupled nothing is written to parameters.Flow.
             if (hydraulicModel != null)
             {
+                // Set points of this outer step (pump rate, back pressure), reached through the ramps from the
+                // current hydraulic time
                 hydraulicModel.SetBoundaryConditions(setPoints.FlowRate, setPoints.SurfaceBackPressure);
+                // One outer step in CFL-limited sub-steps; a hydraulic failure stops the hydraulics only and is
+                // reported by hydraulicModel.FailureMessage
                 hydraulicModel.Advance(parameters.OuterLoopTimeStep);
             }
             InnerStep();

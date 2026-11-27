@@ -24,6 +24,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <param name="regularizationVelocity">v_ε &gt; 0 [m/s].</param>
         public Orifice(double area, double dischargeCoefficient = DefaultDischargeCoefficient, double regularizationVelocity = DefaultRegularizationVelocity)
         {
+            // Reject a non-positive or infinite area, a discharge coefficient outside (0, 1] and a non-positive
+            // or infinite regularisation velocity (the negated comparisons also catch NaN)
             if (!(area > 0.0) || double.IsInfinity(area))
                 throw new ArgumentOutOfRangeException(nameof(area), "The flow area must be positive and finite.");
             if (!(dischargeCoefficient > 0.0) || !(dischargeCoefficient <= 1.0))
@@ -50,9 +52,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <inheritdoc/>
         public override ResistanceLoss PressureLoss(double massRate, in LumpedElementContext context)
         {
+            // Regularised law R(ṁ) = a·ṁ·√(ṁ² + ṁ_ε²) [Pa], with ṁ_ε = ρ·A·v_ε the mass rate at the regularisation
+            // velocity [kg/s]: R ≈ a·ṁ·|ṁ| (the orifice law) for |ṁ| ≫ ṁ_ε, and R ≈ a·ṁ_ε·ṁ (linear) near zero flow
             double a = Coefficient(context.Density);
             double epsilon = context.Density * Area * RegularizationVelocity;
             double root = Math.Sqrt(massRate * massRate + epsilon * epsilon);
+            // dR/dṁ = a·(√(ṁ² + ṁ_ε²) + ṁ²/√(ṁ² + ṁ_ε²)) [Pa·s/kg], positive everywhere and a·ṁ_ε at zero flow
             return new ResistanceLoss(a * massRate * root, a * (root + massRate * massRate / root));
         }
 
@@ -61,15 +66,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         {
             if (!(context.Density > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(context), "The density must be positive.");
+            // Closed-form inverse of the regularised law, in place of the iterative inverse of the base class
             double a = Coefficient(context.Density);
             double epsilon = context.Density * Area * RegularizationVelocity;
+            // r = Δp/a [kg²/s²], so that the law reads ṁ·√(ṁ² + ṁ_ε²) = r
             double ratio = (context.Pressure1 - context.Pressure2) / a;
             double epsilon2 = epsilon * epsilon;
+            // Squaring gives x² + ṁ_ε²·x − r² = 0 for x = ṁ². Its positive root (√(ṁ_ε⁴ + 4r²) − ṁ_ε²)/2 is written
+            // as 2r²/(ṁ_ε² + √(ṁ_ε⁴ + 4r²)), which avoids the cancellation of the first form when |r| ≪ ṁ_ε²
             double squared = 2.0 * ratio * ratio / (epsilon2 + Math.Sqrt(epsilon2 * epsilon2 + 4.0 * ratio * ratio));
+            // ṁ = ±√x with the sign of Δp, since the law is odd
             double magnitude = Math.Sqrt(squared);
             double massRate = ratio >= 0.0 ? magnitude : -magnitude;
+            // dṁ/dΔp = 1/R'(ṁ) = √(ṁ² + ṁ_ε²)/(a·(2ṁ² + ṁ_ε²)) [kg/(s·Pa)], the inverse of the slope of PressureLoss;
+            // finite at Δp = 0, where it equals 1/(a·ṁ_ε)
             double root = Math.Sqrt(squared + epsilon2);
             double derivative = root / (a * (2.0 * squared + epsilon2));
+            // ∂ṁ/∂p₁ = dṁ/dΔp and ∂ṁ/∂p₂ = −dṁ/dΔp
             return new LumpedElementFlow(massRate, derivative, -derivative);
         }
     }

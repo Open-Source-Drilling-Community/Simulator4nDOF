@@ -51,15 +51,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// <b>Storage.</b> Plain arrays, no allocation in the time step (design principle 6). The state of the
     /// previous level is overwritten when the step is committed.
     /// </para>
+    /// <para>
+    /// <b>Order of a time step</b>, driven by <see cref="HydraulicNetwork.Step"/>:
+    /// <see cref="ComputeCharacteristics"/> builds, from the current level, the two characteristic relations
+    /// that reach each grid point at the new level; <see cref="UpdateInterior"/> intersects them at the
+    /// interior points; the nodes then close the two ends through <see cref="EndCharacteristic"/> and
+    /// <see cref="SetEndPressure"/>; <see cref="Commit"/> makes the new level current and re-evaluates the
+    /// properties and sources there.
+    /// </para>
     /// </remarks>
     public sealed class ConduitBranch
     {
+        // Closure laws, taken once from the sub-model container: the solver only talks to interfaces
         private readonly ILiquidPvtModel pvt;
         private readonly ISoundSpeedModel soundSpeedModel;
         private readonly IRheologyProvider rheology;
         private readonly IWallFrictionModel friction;
         private readonly IThermalModel thermal;
 
+        // Grid: N intervals of equal length Δs over a cross-section of constant area A
         private readonly int intervalCount;
         private readonly double gridSpacing;
         private readonly double area;
@@ -108,27 +118,35 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="frictionTreatment">How friction enters the compatibility relations.</param>
         public ConduitBranch(string name, ConduitGeometry geometry, int intervalCount, HydraulicSubModels subModels, FrictionTreatment frictionTreatment = FrictionTreatment.ExplicitAtFoot)
         {
+            // Validate the arguments: a name, a geometry and the closure laws are compulsory, and the grid needs
+            // at least one interval
             Name = name ?? throw new ArgumentNullException(nameof(name));
             Geometry = geometry ?? throw new ArgumentNullException(nameof(geometry));
             ArgumentNullException.ThrowIfNull(subModels);
             if (intervalCount < 1)
                 throw new ArgumentOutOfRangeException(nameof(intervalCount), "A conduit needs at least one interval.");
 
+            // Keep references to the closure laws; the wall friction is the one of this cross-section (pipe or
+            // annulus), as the container may hold different laws for the two
             pvt = subModels.LiquidPvt ?? throw new ArgumentException("No PVT model.", nameof(subModels));
             soundSpeedModel = subModels.SoundSpeed ?? throw new ArgumentException("No sound-speed model.", nameof(subModels));
             rheology = subModels.Rheology ?? throw new ArgumentException("No rheology provider.", nameof(subModels));
             friction = subModels.FrictionFor(geometry.CrossSection) ?? throw new ArgumentException("No wall-friction model.", nameof(subModels));
             thermal = subModels.Thermal ?? throw new ArgumentException("No thermal model.", nameof(subModels));
             FrictionTreatment = frictionTreatment;
+            // The vapour pressure is the floor of the pressure: below it the column separates (discrete vapour
+            // cavity model in UpdateInterior)
             if (!double.IsFinite(subModels.VapourPressure))
                 throw new ArgumentException("The vapour pressure must be finite.", nameof(subModels));
             VapourPressure = subModels.VapourPressure;
 
+            // Uniform grid: Δs = L/N, A from the cross-section, N + 1 grid points including both ends
             this.intervalCount = intervalCount;
             gridSpacing = geometry.Length / intervalCount;
             area = geometry.Area;
             int points = intervalCount + 1;
 
+            // Allocate every array once: nothing is allocated during a time step (design principle 6)
             abscissa = new double[points];
             verticalDepth = new double[points];
             verticalDepthGradient = new double[points];
@@ -158,17 +176,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             minusConstant = new double[points];
             minusAdmittance = new double[points];
 
+            // Abscissa s_i = i·Δs (the last point exactly at L, free of round-off) and the TVD z_i of each grid
+            // point, read from the path of the conduit
             for (int i = 0; i < points; i++)
             {
                 abscissa[i] = i == intervalCount ? geometry.Length : i * gridSpacing;
                 verticalDepth[i] = geometry.Path.VerticalDepthAt(abscissa[i]);
             }
+            // dz/ds at each grid point by central differences, one-sided at the two ends; the thermal model
+            // uses it to turn dT/dz into dT/ds
             for (int i = 0; i < points; i++)
             {
                 int lower = Math.Max(i - 1, 0), upper = Math.Min(i + 1, intervalCount);
                 verticalDepthGradient[i] = (verticalDepth[upper] - verticalDepth[lower]) / (abscissa[upper] - abscissa[lower]);
             }
 
+            // Read-only views of the arrays for callers: they follow the arrays without copying them
             Abscissa = Array.AsReadOnly(abscissa);
             VerticalDepth = Array.AsReadOnly(verticalDepth);
             Pressure = Array.AsReadOnly(pressure);
@@ -177,6 +200,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             SoundSpeed = Array.AsReadOnly(soundSpeed);
             Temperature = Array.AsReadOnly(temperature);
 
+            // A neutral initial state, atmospheric pressure and no flow, so that every property is defined
+            // until SetState, InitializeAtRest or InitializeSteadyFlow sets the real one
             Array.Fill(pressure, HydraulicConventions.AtmosphericPressure);
             RefreshTemperature(0.0);
             RefreshProperties();
@@ -229,10 +254,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             get
             {
+                // Trapezoidal quadrature of ρ along the conduit: half weights at the two ends, full weights inside
                 double sum = 0.5 * (density[0] + density[intervalCount]);
                 for (int i = 1; i < intervalCount; i++)
                     sum += density[i];
                 double mass = sum * area * gridSpacing;
+                // A cavity is a volume without liquid: remove the liquid it displaces (ends hold no cavity, the
+                // nodes book theirs)
                 for (int i = 1; i < intervalCount; i++)
                 {
                     if (cavity[i] > 0.0)
@@ -250,6 +278,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             get
             {
+                // Sum of the cavity volumes lumped at the interior grid points
                 double sum = 0.0;
                 for (int i = 1; i < intervalCount; i++)
                     sum += cavity[i];
@@ -262,6 +291,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             get
             {
+                // Count the interior grid points whose cavity volume is positive
                 int count = 0;
                 for (int i = 1; i < intervalCount; i++)
                 {
@@ -289,6 +319,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             get
             {
+                // The fastest characteristic of the conduit, u + c or c − u, whichever is larger at any point
                 double maximum = 0.0;
                 for (int i = 0; i <= intervalCount; i++)
                     maximum = Math.Max(maximum, Math.Abs(velocity[i]) + soundSpeed[i]);
@@ -311,10 +342,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="time">Time of the state [s].</param>
         public void SetState(IReadOnlyList<double> pressures, IReadOnlyList<double> velocities, double time = 0.0)
         {
+            // One value per grid point for each variable
             ArgumentNullException.ThrowIfNull(pressures);
             ArgumentNullException.ThrowIfNull(velocities);
             if (pressures.Count != intervalCount + 1 || velocities.Count != intervalCount + 1)
                 throw new ArgumentException($"The state needs {intervalCount + 1} values per variable.");
+            // Copy the state after checking each value: absolute pressures must be positive, velocities finite
             for (int i = 0; i <= intervalCount; i++)
             {
                 if (!(pressures[i] > 0.0) || double.IsInfinity(pressures[i]))
@@ -324,6 +357,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 pressure[i] = pressures[i];
                 velocity[i] = velocities[i];
             }
+            // A state set from outside is all liquid; temperature, properties and sources follow from it, and the
+            // boundary mass counters restart from zero
             ClearCavities();
             RefreshTemperature(time);
             RefreshProperties();
@@ -334,6 +369,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>A liquid state without cavities: the same velocity on both sides of every grid point.</summary>
         private void ClearCavities()
         {
+            // Both side velocities take the velocity of the point, and every cavity volume is reset to zero
             Array.Copy(velocity, velocityLeft, velocity.Length);
             Array.Copy(velocity, velocityRight, velocity.Length);
             Array.Clear(cavity);
@@ -350,20 +386,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             if (!(boundaryPressure > 0.0) || double.IsInfinity(boundaryPressure))
                 throw new ArgumentOutOfRangeException(nameof(boundaryPressure), "The boundary pressure must be a positive absolute pressure.");
+            // The temperature field is needed first: the hydrostatic increments use ρ(p, T)
             RefreshTemperature(time);
+            // No flow anywhere
             Array.Clear(velocity);
             if (boundaryEnd == FlowPathEnd.Inlet)
             {
+                // Known pressure at s = 0: march forward, p_j+1 = p_j + H_j, interval by interval
                 pressure[0] = boundaryPressure;
                 for (int j = 0; j < intervalCount; j++)
                     pressure[j + 1] = pressure[j] + HydrostaticIncrement(pressure[j], j, forward: true);
             }
             else
             {
+                // Known pressure at s = L: march backward, p_j = p_j+1 + H_j (H_j computed from the lower end)
                 pressure[intervalCount] = boundaryPressure;
                 for (int j = intervalCount - 1; j >= 0; j--)
                     pressure[j] = pressure[j + 1] + HydrostaticIncrement(pressure[j + 1], j, forward: false);
             }
+            // All liquid, properties at the new state, boundary mass counters restarted
             ClearCavities();
             RefreshProperties();
             CumulativeInletMass = 0.0;
@@ -386,25 +427,32 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 throw new ArgumentOutOfRangeException(nameof(massRate), "The mass rate must be finite.");
             if (!(boundaryPressure > 0.0) || double.IsInfinity(boundaryPressure))
                 throw new ArgumentOutOfRangeException(nameof(boundaryPressure), "The boundary pressure must be a positive absolute pressure.");
+            // The temperature field is needed first: density and rheology depend on it
             RefreshTemperature(time);
             if (boundaryEnd == FlowPathEnd.Inlet)
             {
+                // Known pressure at s = 0: march forward with gravity and friction, interval by interval
                 pressure[0] = boundaryPressure;
                 for (int j = 0; j < intervalCount; j++)
                     pressure[j + 1] = pressure[j] + SteadyIncrement(pressure[j], j, forward: true, massRate);
             }
             else
             {
+                // Known pressure at s = L: march backward (the usual case: the outlet pressure is known and the
+                // flow comes from the inlet)
                 pressure[intervalCount] = boundaryPressure;
                 for (int j = intervalCount - 1; j >= 0; j--)
                     pressure[j] = pressure[j + 1] + SteadyIncrement(pressure[j + 1], j, forward: false, massRate);
             }
+            // Check the marched pressures, then set the velocity that carries the mass rate at each point,
+            // u = ṁ/(ρA), with the local density: the velocity follows the density, the mass rate is constant
             for (int i = 0; i <= intervalCount; i++)
             {
                 if (!(pressure[i] > 0.0) || double.IsInfinity(pressure[i]))
                     throw new InvalidOperationException($"Branch '{Name}': the steady pressure at s = {abscissa[i]:G6} m is {pressure[i]:G6} Pa, not a positive absolute pressure.");
                 velocity[i] = massRate / (pvt.Density(pressure[i], temperature[i]) * area);
             }
+            // All liquid, properties at the new state, boundary mass counters restarted
             ClearCavities();
             RefreshProperties();
             CumulativeInletMass = 0.0;
@@ -448,52 +496,84 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         internal void ComputeCharacteristics(double timeStep)
         {
             bool semiImplicit = FrictionTreatment == FrictionTreatment.SemiImplicit;
+
+            // C⁺ family (speed u + c, travels towards +s): the characteristic reaching point p at the new level
+            // left the interval [p−1, p] at the current level. Point 0 has no C⁺ from inside; the inlet node
+            // supplies that information.
             for (int p = 1; p <= intervalCount; p++)
             {
+                // n is the upstream neighbour of p for this family
                 int n = p - 1;
+                // θ = distance from p back to the foot, in units of Δs, for the speed u + c varying linearly over
+                // the interval (throws if the step breaks the CFL condition)
                 double theta = CharacteristicFoot.Locate(velocityLeft[p] + soundSpeed[p], velocityRight[n] + soundSpeed[n], gridSpacing, timeStep);
+                // State at the foot by linear interpolation between p and n: velocity, pressure, density, sound
+                // speed and the thermal source s₁*
                 double uFoot = CharacteristicFoot.Interpolate(velocityLeft[p], velocityRight[n], theta);
                 double pFoot = CharacteristicFoot.Interpolate(pressure[p], pressure[n], theta);
                 double rhoFoot = CharacteristicFoot.Interpolate(density[p], density[n], theta);
                 double cFoot = CharacteristicFoot.Interpolate(soundSpeed[p], soundSpeed[n], theta);
                 double thermalFoot = CharacteristicFoot.Interpolate(thermalSource[p], thermalSource[n], theta);
+                // Impedance Z_A = ρ_ref·c at the foot, frozen at the previous level
                 double impedance = rhoFoot * cFoot;
+                // Source terms of S⁺ (times ρ_ref): gravity as the well-balanced hydrostatic gradient H_j/Δs of
+                // the interval the foot lies in, plus c·s₁* for the thermal term of note D1
                 double sources = hydrostaticGradient[n] + cFoot * thermalFoot;
                 if (semiImplicit)
                 {
+                    // Friction linearised at the grid point: F_w(u) ≈ F_w(u⁰) + F_w'·(u − u⁰). The part with the
+                    // new velocity, Δt·F_w'·u/ρ, moves to the left-hand side, which divides the relation by
+                    // factor = 1 + Δt·F_w'/ρ; the rest stays among the sources.
                     double factor = 1.0 + timeStep * frictionForceDerivative[p] / rhoFoot;
                     sources -= frictionForce[p] - frictionForceDerivative[p] * velocityLeft[p];
+                    // Normalised C⁺ relation u_P = C⁺ − p_P·Y⁺, with C⁺ = (u_A + p_A/Z + Δt·S⁺)/factor
                     plusConstant[p] = (uFoot + pFoot / impedance + timeStep * sources / rhoFoot) / factor;
+                    // and admittance Y⁺ = 1/(Z·factor)
                     plusAdmittance[p] = 1.0 / (impedance * factor);
                 }
                 else
                 {
+                    // Explicit friction: F_w of the previous level, interpolated at the foot like the rest
                     sources -= CharacteristicFoot.Interpolate(frictionForce[p], frictionForce[n], theta);
+                    // Normalised C⁺ relation u_P = C⁺ − p_P·Y⁺, C⁺ = u_A + p_A/Z + Δt·S⁺ (eq. 53 in compatibility form)
                     plusConstant[p] = uFoot + pFoot / impedance + timeStep * sources / rhoFoot;
                     plusAdmittance[p] = 1.0 / impedance;
                 }
             }
+
+            // C⁻ family (speed u − c, travels towards −s): the characteristic reaching point p left the interval
+            // [p, p+1]. Point N has no C⁻ from inside; the outlet node supplies that information.
             for (int p = 0; p < intervalCount; p++)
             {
+                // n is the upstream neighbour of p for this family
                 int n = p + 1;
+                // θ for the speed towards p, c − u, varying linearly over the interval
                 double theta = CharacteristicFoot.Locate(soundSpeed[p] - velocityRight[p], soundSpeed[n] - velocityLeft[n], gridSpacing, timeStep);
+                // State at the foot B by linear interpolation between p and n
                 double uFoot = CharacteristicFoot.Interpolate(velocityRight[p], velocityLeft[n], theta);
                 double pFoot = CharacteristicFoot.Interpolate(pressure[p], pressure[n], theta);
                 double rhoFoot = CharacteristicFoot.Interpolate(density[p], density[n], theta);
                 double cFoot = CharacteristicFoot.Interpolate(soundSpeed[p], soundSpeed[n], theta);
                 double thermalFoot = CharacteristicFoot.Interpolate(thermalSource[p], thermalSource[n], theta);
+                // Impedance Z_B = ρ_ref·c at the foot
                 double impedance = rhoFoot * cFoot;
+                // Sources of S⁻ (times ρ_ref): the same gravity of interval [p, p+1], and −c·s₁* (the thermal term
+                // enters the two families with opposite signs)
                 double sources = hydrostaticGradient[p] - cFoot * thermalFoot;
                 if (semiImplicit)
                 {
+                    // Same linearisation of the friction as for C⁺, around the velocity on the right of p
                     double factor = 1.0 + timeStep * frictionForceDerivative[p] / rhoFoot;
                     sources -= frictionForce[p] - frictionForceDerivative[p] * velocityRight[p];
+                    // Normalised C⁻ relation u_P = C⁻ + p_P·Y⁻, C⁻ = (u_B − p_B/Z + Δt·S⁻)/factor
                     minusConstant[p] = (uFoot - pFoot / impedance + timeStep * sources / rhoFoot) / factor;
                     minusAdmittance[p] = 1.0 / (impedance * factor);
                 }
                 else
                 {
+                    // Explicit friction interpolated at the foot
                     sources -= CharacteristicFoot.Interpolate(frictionForce[p], frictionForce[n], theta);
+                    // Normalised C⁻ relation u_P = C⁻ + p_P·Y⁻, C⁻ = u_B − p_B/Z + Δt·S⁻ (eq. 54 in compatibility form)
                     minusConstant[p] = uFoot - pFoot / impedance + timeStep * sources / rhoFoot;
                     minusAdmittance[p] = 1.0 / impedance;
                 }
@@ -518,14 +598,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             for (int p = 1; p < intervalCount; p++)
             {
+                // Intersection of the two relations u = C⁺ − p·Y⁺ and u = C⁻ + p·Y⁻: the liquid solution
                 double newPressure = (plusConstant[p] - minusConstant[p]) / (plusAdmittance[p] + minusAdmittance[p]);
+                // A cavity exists at the point, or the liquid solution falls below the vapour pressure: the column
+                // separates here
                 if (cavity[p] > 0.0 || newPressure < VapourPressure)
                 {
+                    // At the vapour pressure each characteristic gives its own velocity: the fluid arriving from the
+                    // left (C⁺) and the fluid leaving to the right (C⁻)
                     double left = plusConstant[p] - VapourPressure * plusAdmittance[p];
                     double right = minusConstant[p] + VapourPressure * minusAdmittance[p];
+                    // The cavity grows by the outflow minus the inflow, A·(u_right − u_left), averaged over the old
+                    // and the new level (trapezoidal rule)
                     double volume = cavity[p] + 0.5 * timeStep * area * ((right - left) + (velocityRight[p] - velocityLeft[p]));
                     if (volume > 0.0)
                     {
+                        // The cavity persists: pressure held at p_v, two velocities, the mean as the point velocity
                         nextPressure[p] = VapourPressure;
                         nextVelocityLeft[p] = left;
                         nextVelocityRight[p] = right;
@@ -533,8 +621,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         nextCavity[p] = volume;
                         continue;
                     }
+                    // The cavity has been refilled within the step: it collapses and the point is liquid again,
+                    // with a pressure at least the vapour pressure
                     newPressure = Math.Max(newPressure, VapourPressure);
                 }
+                // Liquid point: the velocity from the C⁺ relation, the same on both sides, no cavity
                 double newVelocity = plusConstant[p] - newPressure * plusAdmittance[p];
                 nextPressure[p] = newPressure;
                 nextVelocity[p] = newVelocity;
@@ -561,8 +652,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         internal double SetEndPressure(FlowPathEnd end, double endPressure)
         {
             int i = EndIndex(end);
+            // The only relation that reaches this end from inside the conduit
             (double constant, double admittance) = EndCharacteristic(end);
+            // With the pressure solved by the node, that relation gives the velocity: u = C⁺ − p·Y⁺ at the
+            // outlet, u = C⁻ + p·Y⁻ at the inlet
             double endVelocity = end == FlowPathEnd.Outlet ? constant - endPressure * admittance : constant + endPressure * admittance;
+            // Store the new state of the end point; ends never hold a cavity (the node does)
             nextPressure[i] = endPressure;
             nextVelocity[i] = endVelocity;
             nextVelocityLeft[i] = endVelocity;
@@ -574,15 +669,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Makes the new level current and evaluates properties and sources there.</summary>
         internal void Commit(double timeStep, double time)
         {
+            // Mass rates at the ends before the step, for the trapezoidal integration of the boundary fluxes
             double inletBefore = InletMassRate;
             double outletBefore = OutletMassRate;
+            // The new level becomes the current one
             Array.Copy(nextPressure, pressure, pressure.Length);
             Array.Copy(nextVelocity, velocity, velocity.Length);
             Array.Copy(nextVelocityLeft, velocityLeft, velocityLeft.Length);
             Array.Copy(nextVelocityRight, velocityRight, velocityRight.Length);
             Array.Copy(nextCavity, cavity, cavity.Length);
+            // Temperature at the new time, then density, sound speed, friction and sources at the new state
             RefreshTemperature(time);
             RefreshProperties();
+            // Mass through each end over the step, trapezoidal in time: ½·Δt·(ṁ_before + ṁ_after)
             CumulativeInletMass += 0.5 * timeStep * (inletBefore + InletMassRate);
             CumulativeOutletMass += 0.5 * timeStep * (outletBefore + OutletMassRate);
         }
@@ -591,10 +690,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // Properties and sources
         // ------------------------------------------------------------------------------------------------
 
+        // Grid index of an end: N at the outlet (s = L), 0 at the inlet (s = 0)
         private int EndIndex(FlowPathEnd end) => end == FlowPathEnd.Outlet ? intervalCount : 0;
 
         private void RefreshTemperature(double time)
         {
+            // Temperature and its derivatives at every grid point, from the thermal model at the point's TVD;
+            // ∂T/∂s needs dz/ds of the conduit there
             for (int i = 0; i <= intervalCount; i++)
             {
                 ThermalState state = thermal.Evaluate(new ThermalContext { VerticalDepth = verticalDepth[i], VerticalDepthGradient = verticalDepthGradient[i], Time = time });
@@ -602,6 +704,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 temperatureTimeDerivative[i] = state.TimeDerivative;
                 temperatureAbscissaDerivative[i] = state.AbscissaDerivative;
             }
+            // Temperature at the middle of each interval, for the midpoint stages of the Runge–Kutta increments
             for (int j = 0; j < intervalCount; j++)
             {
                 double gradient = (verticalDepth[j + 1] - verticalDepth[j]) / (abscissa[j + 1] - abscissa[j]);
@@ -614,20 +717,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             bool semiImplicit = FrictionTreatment == FrictionTreatment.SemiImplicit;
             for (int i = 0; i <= intervalCount; i++)
             {
+                // Density and its derivatives at (p, T) from the PVT law
                 LiquidPvtState state = pvt.Evaluate(pressure[i], temperature[i]);
                 density[i] = state.Density;
                 densityTemperatureDerivative[i] = state.DensityTemperatureDerivative;
+                // Sound speed from the PVT state, c = (∂ρ/∂p)^−½ for rigid walls
                 soundSpeed[i] = soundSpeedModel.SoundSpeed(new SoundSpeedContext { Density = state.Density, DensityPressureDerivative = state.DensityPressureDerivative });
+                // Rheology valid at the local (p, T), then the friction force per unit volume at the local velocity
                 IRheologyModel localRheology = rheology.At(pressure[i], temperature[i]);
                 frictionForce[i] = FrictionForce(velocity[i], state.Density, localRheology);
                 if (semiImplicit)
                 {
+                    // ∂F_w/∂u by a central difference of the friction law, with a step relative to |u| (and a
+                    // floor, so that it stays defined at rest)
                     double delta = 1e-6 * (Math.Abs(velocity[i]) + 1e-3);
                     frictionForceDerivative[i] = (FrictionForce(velocity[i] + delta, state.Density, localRheology) - FrictionForce(velocity[i] - delta, state.Density, localRheology)) / (2.0 * delta);
                 }
                 // s₁* = s₁ − (∂ρ/∂T)·DT/Dt with s₁ = 0 in a conduit of constant area without sources
                 thermalSource[i] = -state.DensityTemperatureDerivative * (temperatureTimeDerivative[i] + velocity[i] * temperatureAbscissaDerivative[i]);
             }
+            // Well-balanced gravity: the hydrostatic increment of each interval at the current pressure, divided by
+            // its length, is the gravity source of every characteristic whose foot lies in that interval
             for (int j = 0; j < intervalCount; j++)
                 hydrostaticGradient[j] = HydrostaticIncrement(pressure[j], j, forward: true) / (abscissa[j + 1] - abscissa[j]);
         }
@@ -648,34 +758,43 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         private double SteadyIncrement(double startPressure, int interval, bool forward, double massRate)
         {
+            // The step runs from point "from" to point "to": forward from j to j+1, backward from j+1 to j
             int from = forward ? interval : interval + 1;
             int to = forward ? interval + 1 : interval;
+            // Signed step length h (negative when marching backward) and g·dz/ds over the interval
             double step = abscissa[to] - abscissa[from];
             double gravity = Constants.GravitationalAcceleration * (verticalDepth[to] - verticalDepth[from]) / step;
+            // Right-hand side of the steady momentum balance at a pressure and temperature: gravity minus the
+            // wall friction at the velocity that carries the mass rate with the local density
             double Gradient(double p, double t)
             {
                 double rho = pvt.Density(p, t);
                 return rho * gravity - FrictionForce(massRate / (rho * area), rho, rheology.At(p, t));
             }
+            // Classical Runge–Kutta stages: start of the interval, twice the midpoint, end of the interval
             double k1 = Gradient(startPressure, temperature[from]);
             double k2 = Gradient(startPressure + 0.5 * step * k1, midTemperature[interval]);
             double k3 = Gradient(startPressure + 0.5 * step * k2, midTemperature[interval]);
             double k4 = Gradient(startPressure + step * k3, temperature[to]);
+            // Weighted average of the stages times the step: the pressure change over the interval
             return step * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
         }
 
         /// <summary>Linear interpolation of a grid-point array at an abscissa, clamped to [0, L].</summary>
         private double InterpolateAt(double[] values, double s)
         {
+            // Outside the conduit: hold the value of the nearest end
             if (!(s > 0.0))
                 return values[0];
             if (!(s < abscissa[intervalCount]))
                 return values[intervalCount];
+            // Interval j containing s: the estimate s/Δs, corrected by a step either way for round-off
             int j = Math.Min((int)(s / gridSpacing), intervalCount - 1);
             while (j > 0 && s < abscissa[j])
                 j--;
             while (j < intervalCount - 1 && s > abscissa[j + 1])
                 j++;
+            // Linear interpolation between the two ends of the interval
             double fraction = (s - abscissa[j]) / (abscissa[j + 1] - abscissa[j]);
             return values[j] + fraction * (values[j + 1] - values[j]);
         }
@@ -687,13 +806,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         private double HydrostaticIncrement(double startPressure, int interval, bool forward)
         {
+            // From point "from" to point "to", as in SteadyIncrement
             int from = forward ? interval : interval + 1;
             int to = forward ? interval + 1 : interval;
+            // g·Δz across the interval (negative when the step goes up)
             double gdz = Constants.GravitationalAcceleration * (verticalDepth[to] - verticalDepth[from]);
+            // Runge–Kutta stages of dp = ρ(p, T)·g·dz, written in terms of the densities: at the start, twice at
+            // the midpoint (with the pressures they predict) and at the end
             double rho1 = pvt.Density(startPressure, temperature[from]);
             double rho2 = pvt.Density(startPressure + 0.5 * gdz * rho1, midTemperature[interval]);
             double rho3 = pvt.Density(startPressure + 0.5 * gdz * rho2, midTemperature[interval]);
             double rho4 = pvt.Density(startPressure + gdz * rho3, temperature[to]);
+            // Increment H_j = g·Δz times the Runge–Kutta mean density
             return gdz * (rho1 + 2.0 * rho2 + 2.0 * rho3 + rho4) / 6.0;
         }
     }

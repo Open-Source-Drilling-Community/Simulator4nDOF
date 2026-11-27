@@ -15,6 +15,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
     /// </remarks>
     public sealed class ConduitGeometry
     {
+        /// <summary>Conduit of constant cross-section along a flow path.</summary>
         /// <param name="path">Abscissa from the inlet (s = 0) to the outlet (s = L) and z(s).</param>
         /// <param name="crossSection">Pipe or annulus.</param>
         /// <param name="outerDiameter">Pipe inner diameter, or hole or casing inner diameter [m].</param>
@@ -23,6 +24,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         /// <param name="distributedLossCoefficient">K_d ≥ 0, minor-loss coefficients per metre, for example tool joints [1/m].</param>
         public ConduitGeometry(FlowPath path, FlowGeometry crossSection, double outerDiameter, double innerDiameter, double roughness, double distributedLossCoefficient = 0.0)
         {
+            // Validate the data: a path of positive length, a positive and finite outer diameter, no inner
+            // diameter for a pipe, 0 < D_i < D_o for an annulus, and a non-negative, finite roughness and K_d
             Path = path ?? throw new ArgumentNullException(nameof(path));
             if (!(path.Length > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(path), "A conduit must have a positive length.");
@@ -42,6 +45,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
             InnerDiameter = innerDiameter;
             Roughness = roughness;
             DistributedLossCoefficient = distributedLossCoefficient;
+            // Derived cross-section: A = π(D_o² − D_i²)/4, the wetted perimeters πD_o and πD_i of the two walls,
+            // and D_h = 4A/(P_o + P_i), which simplifies to D_o − D_i (D_o for a pipe)
             Area = 0.25 * Math.PI * (outerDiameter * outerDiameter - innerDiameter * innerDiameter);
             OuterPerimeter = Math.PI * outerDiameter;
             InnerPerimeter = Math.PI * innerDiameter;
@@ -56,6 +61,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         public static ConduitGeometry Annulus(FlowPath path, double outerDiameter, double innerDiameter, double roughness, double distributedLossCoefficient = 0.0) =>
             new(path, FlowGeometry.Annulus, outerDiameter, innerDiameter, roughness, distributedLossCoefficient);
 
+        // Lets one code path build the conduits of both flow paths: the string interior, and the casing above the
+        // top of the string, have no inner wall and become pipes
         /// <summary>A pipe when <paramref name="innerDiameter"/> is zero, otherwise an annulus.</summary>
         public static ConduitGeometry PipeOrAnnulus(FlowPath path, double outerDiameter, double innerDiameter, double roughness, double distributedLossCoefficient = 0.0) =>
             innerDiameter > 0.0
@@ -68,6 +75,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         /// <summary>L [m].</summary>
         public double Length => Path.Length;
 
+        /// <summary>Pipe or concentric annulus; selects the wall-friction law.</summary>
         public FlowGeometry CrossSection { get; }
 
         /// <summary>Pipe inner diameter, or hole or casing inner diameter [m].</summary>

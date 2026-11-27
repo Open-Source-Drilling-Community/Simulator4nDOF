@@ -1,5 +1,8 @@
 namespace NORCE.Drilling.Simulator4nDOF.Model
 {
+    // Read once by HydraulicSubModelFactory.Create (Simulator/Hydraulics/SubModels), which builds the Newtonian
+    // law and throws NotImplementedException for the others; the placeholders of their laws are in
+    // SubModels/Rheology/PendingRheologyModels.cs. The service serialises the values by name.
     /// <summary>
     /// Rheological model of the drilling fluid in the transient hydraulic model. Only <see cref="Newtonian"/>
     /// is implemented; the others are placeholders for stage 4 of the hydraulic integration plan

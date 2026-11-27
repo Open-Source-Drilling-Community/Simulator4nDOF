@@ -16,6 +16,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public bool Sticking { get; set; } = false;
 
         // Transient hydraulic model (used when Config.HydraulicCouplingMode is not Off)
+        // Over the TimeDuration of a set point, the pump rate and the back pressure move to its values in
+        // Config.HydraulicPumpRampTime and then hold them. The first set point also gives the steady circulation
+        // the hydraulic model starts from.
         public double FlowRate { get; set; } = 0;              // [m3/s] pump rate at pump-suction conditions
         public double SurfaceBackPressure { get; set; } = 0;   // [Pa] back pressure at the annulus outlet, added to the wellhead pressure
     }

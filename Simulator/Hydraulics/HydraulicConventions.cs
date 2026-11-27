@@ -51,8 +51,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <param name="minimumVerticalDepth">Shallowest TVD at which ECD is reported [m].</param>
         public static double EquivalentCirculatingDensity(double absolutePressure, double verticalDepth, double minimumVerticalDepth = MinimumEcdVerticalDepth)
         {
+            // Not reported near the datum, where a small TVD would magnify any pressure offset; a non-positive TVD
+            // is rejected even when a caller lowers the minimum, and the negated tests also reject a NaN depth
             if (!(verticalDepth >= minimumVerticalDepth) || !(verticalDepth > 0.0))
                 return double.NaN;
+            // Gauge pressure over g·TVD: the density of a static column that would give this pressure
             return (absolutePressure - AtmosphericPressure) / (Constants.GravitationalAcceleration * verticalDepth);
         }
 
@@ -63,6 +66,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         public static double MassRateFromSuctionFlowRate(double volumetricFlowRate, ILiquidPvtModel pvt, double suctionTemperature)
         {
             ArgumentNullException.ThrowIfNull(pvt);
+            // ṁ = ρ(p_atm, T_suction)·Q: the volumetric rate is that of the mud at the pump suction
             return pvt.Density(AtmosphericPressure, suctionTemperature) * volumetricFlowRate;
         }
     }

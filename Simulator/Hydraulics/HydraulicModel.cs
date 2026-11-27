@@ -23,10 +23,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
     /// </remarks>
     public sealed class HydraulicModel
     {
+        // The two boundary conditions of the U-tube: the pump at the top of the string (a mass rate) and the
+        // annulus outlet (an absolute pressure). Both follow the set points through linear ramps; the network
+        // holds the same instances and evaluates them at every sub-step.
         private readonly RampedBoundaryCondition pump;
         private readonly RampedBoundaryCondition outlet;
+        // Absolute pressure at the wellhead without back pressure [Pa]
         private readonly double wellheadPressure;
+        // Density of the mud at pump-suction conditions [kg/m³]: converts the volumetric set points into mass
+        // rates, and the mass rates and masses of the network back into volumes for the outputs
         private readonly double suctionDensity;
+        // TVD [m] at an MD [m], from the trajectory: hydrostatic heads of the network and ECD of the outputs
         private readonly Func<double, double> verticalDepthAt;
 
         /// <param name="configuration">Simulation configuration: drill string, fluid, depths, hydraulic options and the first set point.</param>
@@ -34,6 +41,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <param name="wellbore">Casing and hole sizes.</param>
         public HydraulicModel(Configuration configuration, SimulatorTrajectory trajectory, SimulatorWellbore wellbore)
         {
+            // Check the inputs before building anything: only the coupling modes of stage 5 are supported, and
+            // the time step, the ramp time and the grid length must be usable values
             ArgumentNullException.ThrowIfNull(configuration);
             ArgumentNullException.ThrowIfNull(trajectory);
             ArgumentNullException.ThrowIfNull(wellbore);
@@ -46,27 +55,42 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             if (!(configuration.HydraulicGridLength >= 0.0))
                 throw new ArgumentException("The hydraulic grid length must be non-negative (0 derives it from the time step).", nameof(configuration));
 
+            // Closure laws (liquid PVT, sound speed, rheology, wall friction, temperature field), selected and
+            // parameterised from the configuration once, here
             SubModels = HydraulicSubModelFactory.Create(configuration);
             verticalDepthAt = trajectory.VerticalDepthAt;
+            // ρ at atmospheric pressure and the mud inlet temperature, the reference of the volumetric rates
             suctionDensity = SubModels.LiquidPvt.Density(HydraulicConventions.AtmosphericPressure, configuration.FluidTemperature);
+            // The configured wellhead pressure when one is given, otherwise atmospheric
             wellheadPressure = configuration.WellheadPressure > 0.0 ? configuration.WellheadPressure : HydraulicConventions.AtmosphericPressure;
+            // Both boundary conditions start at the first set point: the pump at the mass rate ρ_suction·Q, the
+            // outlet at the wellhead pressure plus the back pressure. Later set points are reached over the ramp time.
             double initialMassRate = suctionDensity * configuration.FlowRate;
             pump = new RampedBoundaryCondition(HydraulicBoundaryKind.MassRate, initialMassRate, configuration.HydraulicPumpRampTime);
             outlet = new RampedBoundaryCondition(HydraulicBoundaryKind.Pressure, OutletPressure(configuration.SurfaceBackPressure), configuration.HydraulicPumpRampTime);
 
+            // Flow passages inside the string (pipe bodies, tool joints, BHA components, bit nozzles) from the top
+            // of the string to the bit, frozen at the initial configuration: the string does not move hydraulically
             StringGeometry = DrillStringHydraulicGeometry.FromDrillString(configuration.DrillString, configuration.BitDepth, configuration.TopOfStringPosition);
             // The mud in the annulus reaches the wellhead at MD 0 on the trajectory datum (section 3.3 of the plan).
             // When the top of the modelled string lies deeper, the annulus above it holds no string.
             Annulus = AnnulusHydraulicGeometry.Build(StringGeometry, wellbore.HoleDiameterAt, wellbore.SectionBottomDepths, 0.0);
 
             // Grid from the outer step; finer, with sub-steps, when a largest grid length is configured
+            // The grid spacing is proportional to the time step, Δs = (c + margin)·Δt/Cr (CFL rule of section 3.5):
+            // build once with the outer step and look at the longest grid interval of all branches.
             Circulation = Build(configuration, wellbore, configuration.TimeStep);
             double spacing = Circulation.Network.Branches.Max(branch => branch.IntervalLength);
             if (configuration.HydraulicGridLength > 0.0 && spacing > configuration.HydraulicGridLength)
             {
+                // Too coarse: rebuild with the step divided by n = ⌈spacing/length⌉, which makes the grid about n
+                // times finer; the network then covers each outer step in about n CFL-limited sub-steps
                 int subSteps = (int)Math.Ceiling(spacing / configuration.HydraulicGridLength);
                 Circulation = Build(configuration, wellbore, configuration.TimeStep / subSteps);
             }
+            // Start at t = 0 in steady circulation at the first pump rate (in hydrostatic balance when it is zero),
+            // marched from the outlet pressure down the annulus, across the bit and up the string, so that the
+            // simulation does not begin with a start-up transient
             Circulation.InitializeSteadyState(initialMassRate, 0.0);
         }
 
@@ -89,27 +113,46 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         public double SuctionDensity => suctionDensity;
 
         /// <summary>Pressure at the top of the string, the SPP until surface lines are modelled [Pa, absolute].</summary>
+        /// <remarks>The pressure of the pump node, which is the top of the string interior.</remarks>
         public double TopOfStringPressure => Circulation.PumpNode.Pressure;
 
         /// <summary>Annulus pressure at the bit [Pa, absolute].</summary>
+        /// <remarks>The pressure of the bit-outlet node, on the annulus side of the bit nozzles.</remarks>
         public double BottomholePressure => Circulation.BitOutletNode.Pressure;
 
         /// <summary>Equivalent circulating density at the bit [kg/m³]; NaN above 10 m TVD.</summary>
+        /// <remarks>(BHP − p_atm)/(g·TVD), with the TVD of the bit from the trajectory.</remarks>
         public double EquivalentCirculatingDensityAtBit => HydraulicConventions.EquivalentCirculatingDensity(BottomholePressure, verticalDepthAt(Circulation.BitDepth));
 
         /// <summary>Pump rate at pump-suction conditions [m³/s].</summary>
+        /// <remarks>
+        /// The external mass rate of the pump node, what the pump injects (positive into the well), divided by
+        /// the suction density: the volume the pump displaces per second.
+        /// </remarks>
         public double FlowRateIn => Circulation.PumpNode.ExternalMassRate / suctionDensity;
 
         /// <summary>Returns at the annulus outlet, at pump-suction conditions [m³/s].</summary>
+        /// <remarks>
+        /// The outlet node holds a prescribed pressure; its external mass rate is what that condition lets into
+        /// the well, negative when mud leaves it, so the returns are its opposite.
+        /// </remarks>
         public double FlowRateOut => -Circulation.OutletNode.ExternalMassRate / suctionDensity;
 
         /// <summary>Pressure drop across the bit nozzles [Pa].</summary>
+        /// <remarks>Pressure of the string side minus pressure of the annulus side of the bit orifice.</remarks>
         public double BitPressureDrop => Circulation.BitInletNode.Pressure - Circulation.BitOutletNode.Pressure;
 
         /// <summary>Returned minus pumped volume since the start, at pump-suction conditions [m³]: the pit gain.</summary>
+        /// <remarks>
+        /// The cumulative external masses are the time integrals of the external rates: negative at the outlet
+        /// for the returned mass, positive at the pump for the pumped mass. −M_out − M_in is the returned minus
+        /// the pumped mass, converted to a volume at the suction density. It rises, for example, with the
+        /// flow-back after the pumps stop, and falls while the well takes mud.
+        /// </remarks>
         public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass) / suctionDensity;
 
         /// <summary>Total volume of the vapour cavities, where the liquid column has separated [m³].</summary>
+        /// <remarks>Cavities at the interior points of the branches (discrete vapour cavity model) plus those at the nodes.</remarks>
         public double SeparatedVolume => Circulation.Network.Branches.Sum(b => b.CavityVolume) + Circulation.Network.Nodes.Sum(n => n.CavityVolume);
 
         /// <summary>Message of the failure that stopped the model, null while it runs.</summary>
@@ -123,8 +166,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <param name="surfaceBackPressure">Back pressure at the annulus outlet, above the wellhead pressure [Pa].</param>
         public void SetBoundaryConditions(double flowRate, double surfaceBackPressure)
         {
+            // A NaN or infinite set point would poison the boundary conditions and then the whole state
             if (!double.IsFinite(flowRate) || !double.IsFinite(surfaceBackPressure))
                 throw new ArgumentOutOfRangeException(nameof(flowRate), "The set points must be finite.");
+            // New targets from the current hydraulic time on: the pump moves to the mass rate ρ_suction·Q, the
+            // outlet to the wellhead pressure plus the back pressure. Each ramp starts from the value it has now;
+            // a target equal to the current one leaves a ramp in progress untouched, so calling this at every
+            // outer step with the same set points changes nothing.
             pump.SetTarget(suctionDensity * flowRate, Time);
             outlet.SetTarget(OutletPressure(surfaceBackPressure), Time);
         }
@@ -137,17 +185,26 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <param name="duration">Outer step [s].</param>
         public void Advance(double duration)
         {
+            // After a failure the hydraulic state stays frozen at its last values
             if (HasFailed)
                 return;
             try
             {
+                // The network splits the outer step into sub-steps within the CFL limit and advances the U-tube
+                // (branches, nodes, clusters, links) over each of them
                 Circulation.Network.Advance(duration);
             }
             catch (InvalidOperationException exception)
             {
+                // The solvers report what stops them (no convergence, divergence, a non-positive pressure, a CFL
+                // violation) as InvalidOperationException: record it with the time, and stop the hydraulics
+                // instead of the whole simulation
                 FailureMessage = $"The hydraulic model stopped at t = {Time:F3} s: {exception.Message}";
             }
         }
+
+        // Profiles along the string and the annulus: each value is interpolated in the branch or lumped element
+        // that contains the MD; an MD beyond either end of the path takes the segment at that end.
 
         /// <summary>Pressure inside the string at an MD [Pa, absolute].</summary>
         public double StringPressureAt(double measuredDepth) => Circulation.StringPressureAt(measuredDepth);
@@ -156,6 +213,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         public double AnnulusPressureAt(double measuredDepth) => Circulation.AnnulusPressureAt(measuredDepth);
 
         /// <summary>Equivalent circulating density in the annulus at an MD [kg/m³]; NaN above 10 m TVD.</summary>
+        /// <remarks>
+        /// The annulus pressure at the MD over the TVD there. An MD above the datum is looked up at MD 0, where
+        /// the trajectory starts; the ECD is NaN there anyway, above 10 m TVD.
+        /// </remarks>
         public double AnnulusEquivalentCirculatingDensityAt(double measuredDepth) =>
             HydraulicConventions.EquivalentCirculatingDensity(AnnulusPressureAt(measuredDepth), verticalDepthAt(Math.Max(measuredDepth, 0.0)));
 
@@ -171,18 +232,29 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <summary>Density in the annulus at an MD [kg/m³].</summary>
         public double AnnulusDensityAt(double measuredDepth) => Circulation.AnnulusDensityAt(measuredDepth);
 
+        /// <summary>
+        /// Absolute outlet pressure for a back pressure [Pa]: the wellhead pressure plus the back pressure, never
+        /// below the vapour pressure, so that a negative back-pressure set point cannot ask for a non-positive
+        /// absolute pressure (which the ramped pressure condition rejects).
+        /// </summary>
         private double OutletPressure(double surfaceBackPressure) => Math.Max(wellheadPressure + surfaceBackPressure, HydraulicConventions.DefaultVapourPressure);
 
+        /// <summary>
+        /// Builds the U-tube for a time step. The step sets the grid spacing of every conduit, and so also which
+        /// short passages are too short for a grid and become lumped elements.
+        /// </summary>
         private CirculationSystem Build(Configuration configuration, SimulatorWellbore wellbore, double timeStep) =>
             CirculationSystem.Build(new CirculationSystemDefinition
             {
                 String = StringGeometry,
                 Annulus = Annulus,
+                // Bottom of the open hole below the bit (none when the bit is on bottom); never above the bit
                 HoleDepth = Math.Max(configuration.HoleDepth, configuration.BitDepth),
                 HoleDiameterAt = wellbore.HoleDiameterAt,
                 VerticalDepthAt = verticalDepthAt,
                 SubModels = SubModels,
                 Grid = new HydraulicGridSettings { TimeStep = timeStep },
+                // The same ramped instances that SetBoundaryConditions moves
                 Pump = pump,
                 Outlet = outlet,
                 BitDischargeCoefficient = configuration.BitNozzleDischargeCoefficient

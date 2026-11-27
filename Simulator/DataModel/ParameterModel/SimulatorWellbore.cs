@@ -85,6 +85,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// Bottom MD [m] of each casing or hole section, from top to bottom, with accumulated depths; the
         /// diameter changes there. Below the last one the hole has the bit diameter.
         /// </summary>
+        /// <remarks>
+        /// The hydraulic model splits the annulus at these depths (casing shoes, hole-size changes), so that
+        /// each annular section has a single hole diameter.
+        /// </remarks>
         public IReadOnlyList<double> SectionBottomDepths => sectionBottomDepth;
 
         /// <summary>

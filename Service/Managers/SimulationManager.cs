@@ -248,6 +248,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                     SensorBendingMomentY = original.Results.Scalars.SensorBendingMomentY.ToList(),
                     SensorTension = original.Results.Scalars.SensorTension.ToList(),
                     SensorTorque = original.Results.Scalars.SensorTorque.ToList(),
+                    // Transient hydraulic model (empty lists when it was off). Copied defensively: a simulation
+                    // deserialised from older or partial data may carry null lists, which become empty ones.
                     TopOfStringPressure = original.Results.Scalars.TopOfStringPressure?.ToList() ?? new List<double>(),
                     BottomholePressure = original.Results.Scalars.BottomholePressure?.ToList() ?? new List<double>(),
                     ECDAtBit = original.Results.Scalars.ECDAtBit?.ToList() ?? new List<double>(),
@@ -282,6 +284,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                             Azimuth = p.Azimuth.ToList(),
                             Curvature = p.Curvature.ToList(),
                             BuildUpRate = p.BuildUpRate.ToList(),
+                            // Hydraulic profiles, copied defensively in the same way (null becomes empty)
                             StringPressure = p.StringPressure?.ToList() ?? new List<double>(),
                             AnnulusPressure = p.AnnulusPressure?.ToList() ?? new List<double>(),
                             AnnulusECD = p.AnnulusECD?.ToList() ?? new List<double>(),
@@ -1157,13 +1160,21 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 WellheadPressure = contextualData.WellheadPressure,
                 GeothermalProperties = resolvedContext.GeothermalProperties,
                 // Transient hydraulic model (SurfacePipePressure above still feeds the static SimulatorFlow).
-                // Clients built from the generated model do not carry the defaults: zeros fall back to them.
+                // Clients built from the generated model do not carry the defaults and send zeros: where zero is
+                // not a valid value (discharge coefficient, viscosity) it falls back to the default; a zero grid
+                // length or ramp time is valid and kept. Off (0) and Newtonian (0) are the enum defaults.
                 HydraulicCouplingMode = simulation.Config.HydraulicCouplingMode,
+                // Negative → 0: the grid is then derived from the time step alone
                 HydraulicGridLength = Math.Max(simulation.Config.HydraulicGridLength, 0.0),
+                // Negative → the 5 s default; 0 means the boundary conditions jump to each set point at once
                 HydraulicPumpRampTime = simulation.Config.HydraulicPumpRampTime >= 0 ? simulation.Config.HydraulicPumpRampTime : 5.0,
+                // C_d must lie in (0, 1]; anything else → 0.95
                 BitNozzleDischargeCoefficient = simulation.Config.BitNozzleDischargeCoefficient is > 0 and <= 1 ? simulation.Config.BitNozzleDischargeCoefficient : 0.95,
                 HydraulicRheologyModel = simulation.Config.HydraulicRheologyModel,
+                // Non-positive → the 0.02 Pa·s default
                 HydraulicViscosity = simulation.Config.HydraulicViscosity > 0 ? simulation.Config.HydraulicViscosity : 0.02,
+                // The first set point: the hydraulic model starts in steady circulation at this rate and back
+                // pressure; Solver.OuterStep then applies every set point, this one included, step by step
                 FlowRate = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].FlowRate : 0,
                 SurfaceBackPressure = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].SurfaceBackPressure : 0
             };
@@ -1198,6 +1209,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 Curvature = parameters.Trajectory.Curvature.Append(parameters.Trajectory.Curvature.LastOrDefault<double>()).ToList(),
                 BuildUpRate = parameters.Trajectory.DiffThetaInterpolatedAtNode.Append(parameters.Trajectory.DiffThetaInterpolatedAtNode.LastOrDefault<double>()).ToList()
             };
+            // Hydraulic profiles at the same depths as the mechanical ones (empty lists when there are none)
             AddHydraulicProfiles(profile, output);
             return profile;
         }
@@ -1208,9 +1220,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
         /// </summary>
         private static void AddHydraulicProfiles(Profiles profile, Output output)
         {
+            // No model in coupling mode Off; after a failure the lists stay empty rather than repeat a frozen state
             var hydraulics = output.Hydraulics;
             if (hydraulics == null || hydraulics.HasFailed)
                 return;
+            // One value per depth of the mechanical profile, interpolated in the hydraulic grid: absolute pressures
+            // [Pa], velocities positive in the direction of circulation (down the string, up the annulus) [m/s],
+            // densities [kg/m³]
             foreach (double depth in profile.Depth)
             {
                 profile.StringPressure.Add(hydraulics.StringPressureAt(depth));
@@ -1222,9 +1238,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 profile.AnnulusDensity.Add(hydraulics.AnnulusDensityAt(depth));
             }
             // ECD is not defined above 10 m TVD, and NaN cannot be serialised: hold the nearest value below
+            // Index of the shallowest point with a defined ECD (−1 when there is none)
             int firstDefined = profile.AnnulusECD.FindIndex(double.IsFinite);
             for (int i = 0; i < profile.AnnulusECD.Count; i++)
             {
+                // Points above it take its value; an undefined point further down takes the value of the point
+                // above it, already filled; with no defined value at all, 0 marks the whole profile undefined
                 if (!double.IsFinite(profile.AnnulusECD[i]))
                     profile.AnnulusECD[i] = firstDefined >= 0 ? profile.AnnulusECD[i < firstDefined ? firstDefined : i - 1] : 0.0;
             }
@@ -1263,7 +1282,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
             var hydraulics = output.Hydraulics;
             if (hydraulics != null && !hydraulics.HasFailed)
             {
+                // ECD at the bit is NaN while the bit is above 10 m TVD, which JSON cannot carry: 0 stands for it
                 double ecd = hydraulics.EquivalentCirculatingDensityAtBit;
+                // Absolute pressures [Pa], ECD [kg/m³], rates at pump-suction conditions [m³/s], bit Δp [Pa], pit
+                // gain [m³]; one entry per entry of scalars.Time until a failure
                 scalars.TopOfStringPressure.Add(hydraulics.TopOfStringPressure);
                 scalars.BottomholePressure.Add(hydraulics.BottomholePressure);
                 scalars.ECDAtBit.Add(double.IsFinite(ecd) ? ecd : 0.0);   // undefined above 10 m TVD
@@ -1397,6 +1419,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 }
             }
 
+            // A hydraulic failure does not fail the simulation (in coupling mode Uncoupled the mechanics ran on): it
+            // is logged once, here, and the hydraulic results end at the last log before the failure
             if (solver.Hydraulics?.FailureMessage is string hydraulicFailure)
                 _logger.LogWarning("Simulation {Id}: {Message}", simulation.MetaInfo?.ID, hydraulicFailure);
 
