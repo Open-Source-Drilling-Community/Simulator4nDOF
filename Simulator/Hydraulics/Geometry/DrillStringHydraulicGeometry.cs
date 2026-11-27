@@ -158,6 +158,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         }
 
         /// <summary>Builds the geometry of the part of the drill string that is in the hole.</summary>
+        /// <remarks>
+        /// A section with <c>Count = 0</c> is repeated zero times: it is not part of the string and is left out, as in
+        /// <c>SimulatorDrillString</c>, so the hydraulic and mechanical strings have the same components and lengths.
+        /// A negative count is not a valid description and is rejected.
+        /// </remarks>
         /// <param name="drillString">Drill-string description with its sections, components and parts.</param>
         /// <param name="bitDepth">MD of the bit [m].</param>
         /// <param name="topOfStringDepth">MD of the top of the string [m]; the string is cut there.</param>
@@ -188,8 +193,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
                 if (parts.Length == 0)
                     continue;
                 // Length of the component in the string: one repetition (the sum of its parts) times the
-                // repetitions of its section, at least one [m]
-                double unitLength = Math.Max(count, 1) * parts.Sum(part => part.TotalLength);
+                // repetitions of its section, at least one since sections with Count = 0 are left out [m]
+                double unitLength = count * parts.Sum(part => part.TotalLength);
                 // A bit at the very bottom is the bit: a zero-length element at the bit depth, whose length is
                 // passed on to the component above it so that the components keep their depths
                 if (component.Type == DrillStringComponentTypes.Bit && bit == null && components.Count == 0)
@@ -229,11 +234,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
             return new DrillStringHydraulicGeometry(components, bit, components[0].TopDepth, bitDepth);
         }
 
-        /// <summary>The (component, repetitions) units of the description, ordered from the bit upwards.</summary>
+        /// <summary>
+        /// The (component, repetitions) units of the description, ordered from the bit upwards. Sections with
+        /// <c>Count = 0</c> are left out; a negative count throws <see cref="ArgumentException"/>.
+        /// </summary>
         private static List<(DrillStringComponent Component, int Count)> BitFirstUnits(DrillString drillString)
         {
             // Sections that have a component list
-            var sections = drillString.DrillStringSectionList?.Where(section => section?.SectionComponentList != null).ToList() ?? new List<DrillStringSection>();
+            var listed = drillString.DrillStringSectionList?.Where(section => section?.SectionComponentList != null).ToList() ?? new List<DrillStringSection>();
+            if (listed.Any(section => section.Count < 0))
+                throw new ArgumentException("A drill-string section has a negative count.", nameof(drillString));
+            // A section repeated zero times is not in the string: leave it out before anything else, so that it
+            // decides neither the order of the list below nor the length, the joints or the constants of the string
+            var sections = listed.Where(section => section.Count > 0).ToList();
             // Every component of every section, with the repetition count of its section (as in
             // SimulatorDrillString, a repeated section is stacked component by component)
             var units = new List<(DrillStringComponent, int)>();
@@ -255,7 +268,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         /// <summary>Hydraulic description of one component placed between two MDs.</summary>
         /// <param name="component">The component.</param>
         /// <param name="parts">Its parts with a positive length.</param>
-        /// <param name="count">Repetitions of its section.</param>
+        /// <param name="count">Repetitions of its section, at least one.</param>
         /// <param name="top">MD of its top in the hole [m].</param>
         /// <param name="bottom">MD of its bottom in the hole [m].</param>
         private static StringComponentSection Describe(DrillStringComponent component, DrillStringComponentPart[] parts, int count, double top, double bottom)
@@ -287,8 +300,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
                 if (part.FlowrateThresholdValue is double q && q > 0.0)
                     threshold ??= q;
             }
-            // The repetitions are in series too, so the constants of the component scale with their number
-            int repetitions = Math.Max(count, 1);
             // Total flow area of the nozzles (bits): the first part that gives a positive one
             double? area = parts.Select(part => part.TotalFlowAreaCondition1).FirstOrDefault(value => value is double a && a > 0.0);
 
@@ -305,9 +316,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
                 JointOuterDiameter = jointOuter,
                 // One joint restriction per repetition length
                 JointsPerLength = hasJoints && repetitionLength > 0.0 ? 1.0 / repetitionLength : 0.0,
-                // Constants of the whole component; null when no part gives one
-                LowFlowRateConstant = low > 0.0 ? repetitions * low : null,
-                HighFlowRateConstant = high > 0.0 ? repetitions * high : null,
+                // Constants of the whole component: the repetitions are in series too, so the constants scale with
+                // their number; null when no part gives one
+                LowFlowRateConstant = low > 0.0 ? count * low : null,
+                HighFlowRateConstant = high > 0.0 ? count * high : null,
                 ThresholdFlowRate = threshold,
                 TotalFlowArea = area
             };

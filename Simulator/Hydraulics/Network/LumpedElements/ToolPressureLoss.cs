@@ -15,7 +15,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
     /// only.
     /// </para>
     /// <para>
-    /// The quadratic law is regularised near zero flow like the orifice: C·Q² becomes C·Q·√(Q² + Q_ε²).
+    /// The quadratic law is regularised near zero flow like the orifice, on both sides of the threshold: Q² becomes
+    /// q(Q) = Q·√(Q² + Q_ε²), so Δp = C_low·q(Q) up to Q_t and Δp = C_low·q(Q_t) + C_high·(q(Q) − q(Q_t)) above it.
+    /// The slope dΔp/dQ is then at least min(C_low, C_high)·Q_ε at every flow rate, however small Q_t is (even 0),
+    /// as the inversion in <see cref="ResistanceElement"/> needs. For Q ≫ Q_ε it is the quadratic law above.
     /// </para>
     /// </remarks>
     public sealed class ToolPressureLoss : ResistanceElement
@@ -27,7 +30,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         private readonly double storageVolume;
 
         /// <param name="lowFlowRateConstant">C_low ≥ 0 [Pa·s²/m⁶].</param>
-        /// <param name="highFlowRateConstant">C_high ≥ 0 [Pa·s²/m⁶]; C_low when null.</param>
+        /// <param name="highFlowRateConstant">C_high ≥ 0 [Pa·s²/m⁶], positive when a threshold is given; C_low when null.</param>
         /// <param name="thresholdFlowRate">Q_t ≥ 0 [m³/s]; no threshold when null.</param>
         /// <param name="storageVolume">Fluid volume inside the tool [m³].</param>
         /// <param name="regularizationFlowRate">Q_ε &gt; 0 [m³/s].</param>
@@ -44,6 +47,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
                 throw new ArgumentOutOfRangeException(nameof(lowFlowRateConstant), "At least one pressure-loss constant must be positive.");
             if (thresholdFlowRate is double threshold && (!(threshold >= 0.0) || double.IsInfinity(threshold)))
                 throw new ArgumentOutOfRangeException(nameof(thresholdFlowRate), "The threshold flow rate must be non-negative and finite.");
+            // Above a threshold the law rises with C_high alone: a zero constant would make it flat there, and a flat
+            // law has no inverse (no mass rate would give a pressure loss above the loss at Q_t)
+            if (thresholdFlowRate != null && !(high > 0.0))
+                throw new ArgumentOutOfRangeException(nameof(highFlowRateConstant), "With a threshold flow rate, the pressure-loss constant above it must be positive, so that the pressure loss keeps increasing with the flow rate.");
             if (!(storageVolume >= 0.0) || double.IsInfinity(storageVolume))
                 throw new ArgumentOutOfRangeException(nameof(storageVolume), "The storage volume must be non-negative and finite.");
             if (!(regularizationFlowRate > 0.0) || double.IsInfinity(regularizationFlowRate))
@@ -79,19 +86,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <summary>Δp(Q) and dΔp/dQ for Q ≥ 0.</summary>
         private (double Loss, double Derivative) Law(double flowRate)
         {
-            double epsilon2 = RegularizationFlowRate * RegularizationFlowRate;
-            // Up to the threshold: the regularised quadratic law Δp = C_low·Q·√(Q² + Q_ε²) [Pa], ≈ C_low·Q² for
-            // Q ≫ Q_ε and linear near zero flow, with dΔp/dQ = C_low·(√(Q² + Q_ε²) + Q²/√(Q² + Q_ε²)) [Pa·s/m³]
+            // Up to the threshold: the regularised quadratic law Δp = C_low·q(Q) [Pa], ≈ C_low·Q² for Q ≫ Q_ε and
+            // linear near zero flow, with dΔp/dQ = C_low·q'(Q) [Pa·s/m³]
+            (double square, double squareSlope) = RegularizedSquare(flowRate);
             if (flowRate <= ThresholdFlowRate)
-            {
-                double root = Math.Sqrt(flowRate * flowRate + epsilon2);
-                return (LowFlowRateConstant * flowRate * root, LowFlowRateConstant * (root + flowRate * flowRate / root));
-            }
-            // Above the threshold: the (regularised) loss reached at Q_t plus C_high·(Q² − Q_t²), so the law is
-            // continuous at Q_t; its slope 2·C_high·Q jumps there when the constants differ
-            double threshold = ThresholdFlowRate;
-            double atThreshold = LowFlowRateConstant * threshold * Math.Sqrt(threshold * threshold + epsilon2);
-            return (atThreshold + HighFlowRateConstant * (flowRate * flowRate - threshold * threshold), 2.0 * HighFlowRateConstant * flowRate);
+                return (LowFlowRateConstant * square, LowFlowRateConstant * squareSlope);
+            // Above the threshold: the loss reached at Q_t plus C_high times the further rise of the same regularised
+            // square, Δp = C_low·q(Q_t) + C_high·(q(Q) − q(Q_t)) ≈ C_low·Q_t² + C_high·(Q² − Q_t²). The law is
+            // continuous at Q_t; its slope C_high·q'(Q) ≥ C_high·Q_ε stays positive however small Q_t is, and jumps at
+            // Q_t when the constants differ
+            double atThreshold = RegularizedSquare(ThresholdFlowRate).Value;
+            return (LowFlowRateConstant * atThreshold + HighFlowRateConstant * (square - atThreshold), HighFlowRateConstant * squareSlope);
+        }
+
+        /// <summary>
+        /// The regularised square q(Q) = Q·√(Q² + Q_ε²) [m⁶/s²] and its slope q'(Q) = √(Q² + Q_ε²) + Q²/√(Q² + Q_ε²)
+        /// [m³/s], which is at least Q_ε.
+        /// </summary>
+        private (double Value, double Derivative) RegularizedSquare(double flowRate)
+        {
+            double root = Math.Sqrt(flowRate * flowRate + RegularizationFlowRate * RegularizationFlowRate);
+            return (flowRate * root, root + flowRate * flowRate / root);
         }
 
         /// <inheritdoc/>

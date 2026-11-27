@@ -395,15 +395,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             MinimumAxialElementLength = configuration.MinimumAxialElementLength;
             #region Drill-String simplification
             // Simplify geometry by merging similar components 
+            //  Sections with Count = 0 are repeated zero times: they are not part of the string and are left out
+            // of the model, as in the hydraulic geometry (DrillStringHydraulicGeometry.FromDrillString). Left in,
+            // such a section would add a zero-length component, whose length-averaged properties are 0/0, or
+            // change the tool-joint diameters of the neighbour it is merged with. A negative count is invalid.
+            if (drillString.DrillStringSectionList.Any(section => section.Count < 0))
+                throw new ArgumentException("A drill-string section has a negative count.");
+            List<DrillStringSection> sectionsInString = drillString.DrillStringSectionList.Where(section => section.Count > 0).ToList();
+            if (sectionsInString.Count == 0)
+                throw new ArgumentException("The drill string has no section with a positive count.");
             List<DrillStringComponentTypes> componentTypeList = new List<DrillStringComponentTypes>
                                                 {
-                                                    drillString.
-                                                    DrillStringSectionList.ElementAt(0).
+                                                    sectionsInString.ElementAt(0).
                                                     SectionComponentList.ElementAt(0).
                                                     Type
                                                 };
-            // Loop through all sections
-            foreach (DrillStringSection section in drillString.DrillStringSectionList)
+            // Loop through the sections in the string
+            foreach (DrillStringSection section in sectionsInString)
             {
                 // Number of times the section is repeated
                 int sectionRepetitions = section.Count;

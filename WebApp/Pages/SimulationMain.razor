@@ -593,7 +593,9 @@
             },
             ContextualData = new ContextualData()
             {
-                WellheadPressure = 200_000_000,
+                // Atmospheric [Pa]: the absolute pressure where the returns leave the annulus of an open well. A
+                // surface back pressure (MPD) is set per set point instead.
+                WellheadPressure = 101_325,
                 SurfacePipePressure = 300_000_000
             },
             InitialValues = new InitialValues()
