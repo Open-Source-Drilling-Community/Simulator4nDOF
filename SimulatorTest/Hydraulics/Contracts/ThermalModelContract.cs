@@ -74,4 +74,25 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
     {
         protected override IThermalModel CreateModel() => new LinearGeothermalTemperature(283.15, 0.03);
     }
+
+    /// <summary>Frozen geothermal field through three points with different gradients; the sampled depths avoid the kinks.</summary>
+    public class FrozenGeothermalTemperatureContract : ThermalModelContract
+    {
+        protected override IThermalModel CreateModel() =>
+            new FrozenGeothermalTemperature(new[] { (0.0, 280.0), (1500.0, 317.5), (3000.0, 362.5) });
+    }
+
+    /// <summary>The same field given in degrees Celsius, as some data sets are, is read in kelvin.</summary>
+    public class FrozenGeothermalTemperatureFromCelsiusContract : ThermalModelContract
+    {
+        protected override IThermalModel CreateModel() => FrozenGeothermalTemperature.FromGeothermalProperties(
+            new ModelShared.GeothermalProperties
+            {
+                GeothermalDataList = new List<ModelShared.GeothermalData>
+                {
+                    new() { VerticalDepth = 0.0, Temperature = 6.85, TemperatureGradient = 0.025 },
+                    new() { VerticalDepth = 3000.0, Temperature = 89.35, TemperatureGradient = 0.03 },
+                }
+            }, 300.0);
+    }
 }

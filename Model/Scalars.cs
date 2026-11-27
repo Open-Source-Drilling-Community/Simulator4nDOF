@@ -35,5 +35,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
 
         public List<double> Time { get; set; } = new List<double>();
         public List<double> SSI { get; set; } = new List<double>();
+
+        // Transient hydraulic model; empty when Config.HydraulicCouplingMode is Off
+        public List<double> TopOfStringPressure { get; set; } = new List<double>();   // [Pa] absolute; the standpipe pressure until surface lines are modelled
+        public List<double> BottomholePressure { get; set; } = new List<double>();    // [Pa] absolute, annulus at the bit
+        public List<double> ECDAtBit { get; set; } = new List<double>();              // [kg/m3] equivalent circulating density at the bit
+        public List<double> FlowRateIn { get; set; } = new List<double>();            // [m3/s] at pump-suction conditions
+        public List<double> FlowRateOut { get; set; } = new List<double>();           // [m3/s] at the annulus outlet, at pump-suction conditions
+        public List<double> BitPressureDrop { get; set; } = new List<double>();       // [Pa] across the bit nozzles
+        public List<double> PitVolumeChange { get; set; } = new List<double>();       // [m3] returns minus pumped volume since the start
     }
 }

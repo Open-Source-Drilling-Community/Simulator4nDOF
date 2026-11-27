@@ -73497,6 +73497,22 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
         [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicCouplingMode>))]
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicGridLength")]
+        public double HydraulicGridLength { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicPumpRampTime")]
+        public double HydraulicPumpRampTime { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("BitNozzleDischargeCoefficient")]
+        public double BitNozzleDischargeCoefficient { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicRheologyModel")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicRheologyModel>))]
+        public HydraulicRheologyModel HydraulicRheologyModel { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicViscosity")]
+        public double HydraulicViscosity { get; set; }
+
         private System.Collections.Generic.IDictionary<string, object> _additionalProperties;
 
         [System.Text.Json.Serialization.JsonExtensionData]
@@ -73579,6 +73595,30 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
 
         [System.Runtime.Serialization.EnumMember(Value = @"TwoWay")]
         TwoWay = 3,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.6.2.0 (NJsonSchema v11.5.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum HydraulicRheologyModel
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Newtonian")]
+        Newtonian = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Bingham")]
+        Bingham = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"PowerLaw")]
+        PowerLaw = 2,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"HerschelBulkley")]
+        HerschelBulkley = 3,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Quemada")]
+        Quemada = 4,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"RobertsonStiff")]
+        RobertsonStiff = 5,
 
     }
 
@@ -73666,6 +73706,27 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
 
         [System.Text.Json.Serialization.JsonPropertyName("BuildUpRate")]
         public System.Collections.Generic.ICollection<double> BuildUpRate { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("StringPressure")]
+        public System.Collections.Generic.ICollection<double> StringPressure { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("AnnulusPressure")]
+        public System.Collections.Generic.ICollection<double> AnnulusPressure { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("AnnulusECD")]
+        public System.Collections.Generic.ICollection<double> AnnulusECD { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("StringVelocity")]
+        public System.Collections.Generic.ICollection<double> StringVelocity { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("AnnulusVelocity")]
+        public System.Collections.Generic.ICollection<double> AnnulusVelocity { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("StringDensity")]
+        public System.Collections.Generic.ICollection<double> StringDensity { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("AnnulusDensity")]
+        public System.Collections.Generic.ICollection<double> AnnulusDensity { get; set; }
 
         private System.Collections.Generic.IDictionary<string, object> _additionalProperties;
 
@@ -73775,6 +73836,27 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
         [System.Text.Json.Serialization.JsonPropertyName("SSI")]
         public System.Collections.Generic.ICollection<double> SSI { get; set; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("TopOfStringPressure")]
+        public System.Collections.Generic.ICollection<double> TopOfStringPressure { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("BottomholePressure")]
+        public System.Collections.Generic.ICollection<double> BottomholePressure { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("ECDAtBit")]
+        public System.Collections.Generic.ICollection<double> ECDAtBit { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("FlowRateIn")]
+        public System.Collections.Generic.ICollection<double> FlowRateIn { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("FlowRateOut")]
+        public System.Collections.Generic.ICollection<double> FlowRateOut { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("BitPressureDrop")]
+        public System.Collections.Generic.ICollection<double> BitPressureDrop { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("PitVolumeChange")]
+        public System.Collections.Generic.ICollection<double> PitVolumeChange { get; set; }
+
         private System.Collections.Generic.IDictionary<string, object> _additionalProperties;
 
         [System.Text.Json.Serialization.JsonExtensionData]
@@ -73810,6 +73892,12 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
 
         [System.Text.Json.Serialization.JsonPropertyName("Sticking")]
         public bool Sticking { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("FlowRate")]
+        public double FlowRate { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("SurfaceBackPressure")]
+        public double SurfaceBackPressure { get; set; }
 
         private System.Collections.Generic.IDictionary<string, object> _additionalProperties;
 

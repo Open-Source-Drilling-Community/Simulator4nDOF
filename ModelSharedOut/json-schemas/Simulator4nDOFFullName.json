@@ -516,6 +516,25 @@
           },
           "HydraulicCouplingMode": {
             "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode"
+          },
+          "HydraulicGridLength": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicPumpRampTime": {
+            "type": "number",
+            "format": "double"
+          },
+          "BitNozzleDischargeCoefficient": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicRheologyModel": {
+            "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicRheologyModel"
+          },
+          "HydraulicViscosity": {
+            "type": "number",
+            "format": "double"
           }
         },
         "additionalProperties": false
@@ -590,6 +609,17 @@
           "Uncoupled",
           "OneWay",
           "TwoWay"
+        ],
+        "type": "string"
+      },
+      "NORCE.Drilling.Simulator4nDOF.Model.HydraulicRheologyModel": {
+        "enum": [
+          "Newtonian",
+          "Bingham",
+          "PowerLaw",
+          "HerschelBulkley",
+          "Quemada",
+          "RobertsonStiff"
         ],
         "type": "string"
       },
@@ -755,6 +785,62 @@
             "nullable": true
           },
           "BuildUpRate": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "StringPressure": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "AnnulusPressure": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "AnnulusECD": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "StringVelocity": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "AnnulusVelocity": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "StringDensity": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "AnnulusDensity": {
             "type": "array",
             "items": {
               "type": "number",
@@ -979,6 +1065,62 @@
               "format": "double"
             },
             "nullable": true
+          },
+          "TopOfStringPressure": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "BottomholePressure": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "ECDAtBit": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "FlowRateIn": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "FlowRateOut": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "BitPressureDrop": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
+          },
+          "PitVolumeChange": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -1012,6 +1154,14 @@
           },
           "Sticking": {
             "type": "boolean"
+          },
+          "FlowRate": {
+            "type": "number",
+            "format": "double"
+          },
+          "SurfaceBackPressure": {
+            "type": "number",
+            "format": "double"
           }
         },
         "additionalProperties": false

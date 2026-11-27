@@ -247,8 +247,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                     SensorBendingMomentX = original.Results.Scalars.SensorBendingMomentX.ToList(),
                     SensorBendingMomentY = original.Results.Scalars.SensorBendingMomentY.ToList(),
                     SensorTension = original.Results.Scalars.SensorTension.ToList(),
-                    SensorTorque = original.Results.Scalars.SensorTorque.ToList()
-
+                    SensorTorque = original.Results.Scalars.SensorTorque.ToList(),
+                    TopOfStringPressure = original.Results.Scalars.TopOfStringPressure?.ToList() ?? new List<double>(),
+                    BottomholePressure = original.Results.Scalars.BottomholePressure?.ToList() ?? new List<double>(),
+                    ECDAtBit = original.Results.Scalars.ECDAtBit?.ToList() ?? new List<double>(),
+                    FlowRateIn = original.Results.Scalars.FlowRateIn?.ToList() ?? new List<double>(),
+                    FlowRateOut = original.Results.Scalars.FlowRateOut?.ToList() ?? new List<double>(),
+                    BitPressureDrop = original.Results.Scalars.BitPressureDrop?.ToList() ?? new List<double>(),
+                    PitVolumeChange = original.Results.Scalars.PitVolumeChange?.ToList() ?? new List<double>()
                 };
             }
             List<Profiles> profiles = new List<Profiles>();
@@ -275,7 +281,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                             Inclination = p.Inclination.ToList(),
                             Azimuth = p.Azimuth.ToList(),
                             Curvature = p.Curvature.ToList(),
-                            BuildUpRate = p.BuildUpRate.ToList()
+                            BuildUpRate = p.BuildUpRate.ToList(),
+                            StringPressure = p.StringPressure?.ToList() ?? new List<double>(),
+                            AnnulusPressure = p.AnnulusPressure?.ToList() ?? new List<double>(),
+                            AnnulusECD = p.AnnulusECD?.ToList() ?? new List<double>(),
+                            StringVelocity = p.StringVelocity?.ToList() ?? new List<double>(),
+                            AnnulusVelocity = p.AnnulusVelocity?.ToList() ?? new List<double>(),
+                            StringDensity = p.StringDensity?.ToList() ?? new List<double>(),
+                            AnnulusDensity = p.AnnulusDensity?.ToList() ?? new List<double>()
                         })
                         .ToList();
             }
@@ -1142,7 +1155,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 KiStiffAndZTorque = topDrive.IntegralGain ?? 5,
                 SolverType = contextualData.SolverType,
                 WellheadPressure = contextualData.WellheadPressure,
-                GeothermalProperties = resolvedContext.GeothermalProperties
+                GeothermalProperties = resolvedContext.GeothermalProperties,
+                // Transient hydraulic model (SurfacePipePressure above still feeds the static SimulatorFlow).
+                // Clients built from the generated model do not carry the defaults: zeros fall back to them.
+                HydraulicCouplingMode = simulation.Config.HydraulicCouplingMode,
+                HydraulicGridLength = Math.Max(simulation.Config.HydraulicGridLength, 0.0),
+                HydraulicPumpRampTime = simulation.Config.HydraulicPumpRampTime >= 0 ? simulation.Config.HydraulicPumpRampTime : 5.0,
+                BitNozzleDischargeCoefficient = simulation.Config.BitNozzleDischargeCoefficient is > 0 and <= 1 ? simulation.Config.BitNozzleDischargeCoefficient : 0.95,
+                HydraulicRheologyModel = simulation.Config.HydraulicRheologyModel,
+                HydraulicViscosity = simulation.Config.HydraulicViscosity > 0 ? simulation.Config.HydraulicViscosity : 0.02,
+                FlowRate = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].FlowRate : 0,
+                SurfaceBackPressure = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].SurfaceBackPressure : 0
             };
 
             return config;
@@ -1150,7 +1173,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
 
         private Profiles CreateProfile(double time, Output output, State state, SimulationParameters parameters, Input input, Configuration config)
         {
-            return new Profiles
+            var profile = new Profiles
             {
                 Time = time,
                 Depth = output.Depth.ToList(),
@@ -1175,6 +1198,36 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 Curvature = parameters.Trajectory.Curvature.Append(parameters.Trajectory.Curvature.LastOrDefault<double>()).ToList(),
                 BuildUpRate = parameters.Trajectory.DiffThetaInterpolatedAtNode.Append(parameters.Trajectory.DiffThetaInterpolatedAtNode.LastOrDefault<double>()).ToList()
             };
+            AddHydraulicProfiles(profile, output);
+            return profile;
+        }
+
+        /// <summary>
+        /// Profiles of the transient hydraulic model at the depths of <see cref="Profiles.Depth"/>; nothing in
+        /// hydraulic coupling mode Off or after the hydraulic model has stopped.
+        /// </summary>
+        private static void AddHydraulicProfiles(Profiles profile, Output output)
+        {
+            var hydraulics = output.Hydraulics;
+            if (hydraulics == null || hydraulics.HasFailed)
+                return;
+            foreach (double depth in profile.Depth)
+            {
+                profile.StringPressure.Add(hydraulics.StringPressureAt(depth));
+                profile.AnnulusPressure.Add(hydraulics.AnnulusPressureAt(depth));
+                profile.AnnulusECD.Add(hydraulics.AnnulusEquivalentCirculatingDensityAt(depth));
+                profile.StringVelocity.Add(hydraulics.StringVelocityAt(depth));
+                profile.AnnulusVelocity.Add(hydraulics.AnnulusVelocityAt(depth));
+                profile.StringDensity.Add(hydraulics.StringDensityAt(depth));
+                profile.AnnulusDensity.Add(hydraulics.AnnulusDensityAt(depth));
+            }
+            // ECD is not defined above 10 m TVD, and NaN cannot be serialised: hold the nearest value below
+            int firstDefined = profile.AnnulusECD.FindIndex(double.IsFinite);
+            for (int i = 0; i < profile.AnnulusECD.Count; i++)
+            {
+                if (!double.IsFinite(profile.AnnulusECD[i]))
+                    profile.AnnulusECD[i] = firstDefined >= 0 ? profile.AnnulusECD[i < firstDefined ? firstDefined : i - 1] : 0.0;
+            }
         }
 
         private void LogScalarValues(Scalars scalars, double time, Output output, State state, Input u)
@@ -1205,6 +1258,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
             scalars.SensorBendingMomentY.Add(output.SensorBendingMomentY);
             scalars.SensorTension.Add(output.SensorTension);
             scalars.SensorTorque.Add(output.SensorTorque);
+
+            // Transient hydraulic model: nothing in coupling mode Off; the lists stop growing if it fails
+            var hydraulics = output.Hydraulics;
+            if (hydraulics != null && !hydraulics.HasFailed)
+            {
+                double ecd = hydraulics.EquivalentCirculatingDensityAtBit;
+                scalars.TopOfStringPressure.Add(hydraulics.TopOfStringPressure);
+                scalars.BottomholePressure.Add(hydraulics.BottomholePressure);
+                scalars.ECDAtBit.Add(double.IsFinite(ecd) ? ecd : 0.0);   // undefined above 10 m TVD
+                scalars.FlowRateIn.Add(hydraulics.FlowRateIn);
+                scalars.FlowRateOut.Add(hydraulics.FlowRateOut);
+                scalars.BitPressureDrop.Add(hydraulics.BitPressureDrop);
+                scalars.PitVolumeChange.Add(hydraulics.PitVolumeChange);
+            }
         }
 
 
@@ -1329,6 +1396,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                         simulation.Results.Profiles[^1] = finalProfile;
                 }
             }
+
+            if (solver.Hydraulics?.FailureMessage is string hydraulicFailure)
+                _logger.LogWarning("Simulation {Id}: {Message}", simulation.MetaInfo?.ID, hydraulicFailure);
 
             simulation.TerminationState = 1;
             simulation.Progress = 1;

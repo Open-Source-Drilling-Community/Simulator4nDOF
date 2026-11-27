@@ -81,6 +81,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             Pressure = new double[count];
             Density = new double[count];
             Temperature = new double[count];
+            Velocity = new double[count];
         }
 
         /// <summary>s [m].</summary>
@@ -97,5 +98,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>Temperature [K].</summary>
         public double[] Temperature { get; }
+
+        /// <summary>Velocity ṁ/(ρA), positive towards increasing s; zero at rest [m/s].</summary>
+        public double[] Velocity { get; }
     }
 }

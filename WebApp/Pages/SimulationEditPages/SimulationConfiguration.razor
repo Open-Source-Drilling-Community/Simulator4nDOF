@@ -67,6 +67,50 @@
                               SIValueNullableChanged="val => { if (val != null) Simulation.Config.CoulombKineticFriction = (double)val; }" />
         </MudItem>
     </MudGrid>
+
+    @* Transient hydraulic model. OneWay and TwoWay come with later stages; non-Newtonian rheology with stage 4. *@
+    <MudText Typo="Typo.subtitle2" Class="mt-4">Transient hydraulic model</MudText>
+    <MudGrid Style="margin-top:-0px;">
+        <MudItem Style="width:250px;">
+            <MudSelect T="HydraulicCouplingMode" Label="Hydraulic coupling mode" Dense="true"
+                       Value="Simulation.Config.HydraulicCouplingMode"
+                       ValueChanged="mode => Simulation.Config.HydraulicCouplingMode = mode">
+                <MudSelectItem Value="HydraulicCouplingMode.Off">Off (static flow model only)</MudSelectItem>
+                <MudSelectItem Value="HydraulicCouplingMode.Uncoupled">Uncoupled (hydraulics without exchange)</MudSelectItem>
+            </MudSelect>
+        </MudItem>
+        @if (Simulation.Config.HydraulicCouplingMode != HydraulicCouplingMode.Off)
+        {
+            <MudItem Style="width:250px;">
+                <MudInputWithUnit VariantType="Variant.Text"
+                                  QuantityLabel="Newtonian viscosity"
+                                  QuantityName="DynamicViscosityDrilling"
+                                  SIValue="Simulation.Config.HydraulicViscosity"
+                                  SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicViscosity = (double)val; }" />
+            </MudItem>
+            <MudItem Style="width:250px;">
+                <MudInputWithUnit VariantType="Variant.Text"
+                                  QuantityLabel="Pump ramp time"
+                                  QuantityName="Time"
+                                  SIValue="Simulation.Config.HydraulicPumpRampTime"
+                                  SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicPumpRampTime = (double)val; }" />
+            </MudItem>
+            <MudItem Style="width:250px;">
+                <MudInputWithUnit VariantType="Variant.Text"
+                                  QuantityLabel="Bit nozzle discharge coefficient"
+                                  QuantityName="Dimensionless"
+                                  SIValue="Simulation.Config.BitNozzleDischargeCoefficient"
+                                  SIValueNullableChanged="val => { if (val != null) Simulation.Config.BitNozzleDischargeCoefficient = (double)val; }" />
+            </MudItem>
+            <MudItem Style="width:250px;">
+                <MudInputWithUnit VariantType="Variant.Text"
+                                  QuantityLabel="Largest hydraulic grid length (0: from the time step)"
+                                  QuantityName="LengthStandard"
+                                  SIValue="Simulation.Config.HydraulicGridLength"
+                                  SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicGridLength = (double)val; }" />
+            </MudItem>
+        }
+    </MudGrid>
 }
 
 @code {

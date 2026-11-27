@@ -14,5 +14,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public double StribeckCriticalVelocity { get; set; } = 0.05; // [m/s]
         public double DifferenceStaticKineticFriction { get; set; } = 0;
         public bool Sticking { get; set; } = false;
+
+        // Transient hydraulic model (used when Config.HydraulicCouplingMode is not Off)
+        public double FlowRate { get; set; } = 0;              // [m3/s] pump rate at pump-suction conditions
+        public double SurfaceBackPressure { get; set; } = 0;   // [Pa] back pressure at the annulus outlet, added to the wellhead pressure
     }
 }

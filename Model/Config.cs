@@ -24,6 +24,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public double LengthBetweenLumpedElements { get; set; } = 30;
         public double MinimumAxialElementLength { get; set; } = 10;     // [m] shorter axial-torsional elements are merged with their neighbours (0 - no merging)
 
-        public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off; // transient hydraulic model; not used yet
+        // Transient hydraulic model. Off keeps the static flow model only; Uncoupled runs the hydraulics next to
+        // the mechanics without exchange (OneWay and TwoWay come with later stages and are rejected for now).
+        public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
+        public double HydraulicGridLength { get; set; } = 0;                 // [m] largest grid spacing of the hydraulic model (0 - derived from the time step)
+        public double HydraulicPumpRampTime { get; set; } = 5;               // [s] time for the pump rate to move from one set point to the next
+        public double BitNozzleDischargeCoefficient { get; set; } = 0.95;    // [-] discharge coefficient of the bit nozzles
+        public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian; // only Newtonian until stage 4
+        public double HydraulicViscosity { get; set; } = 0.02;               // [Pa.s] viscosity of the Newtonian model
     }
 }

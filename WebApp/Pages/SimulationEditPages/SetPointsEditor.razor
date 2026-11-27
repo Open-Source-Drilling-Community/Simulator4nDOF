@@ -60,6 +60,40 @@
                 </EditTemplate>
             </TemplateColumn>
 
+            <!-- Flow Rate Column (transient hydraulic model) -->
+            <TemplateColumn Title="Flow rate" CellStyle="width: 30%;" Sortable="false">
+                <HeaderTemplate>
+                    <div>
+                        Flow rate @FlowRateUnit
+                    </div>
+                </HeaderTemplate>
+                <EditTemplate Context="context">
+                    <MudInputWithUnit VariantType="Variant.Text"
+                                      QuantityName="VolumetricFlowrateDrilling"
+                                      SIValue="context.Item.FlowRate"
+                                      SIValueNullableChanged="val => {
+                                          if (val != null) context.Item.FlowRate = (double)val;
+                                      }" />
+                </EditTemplate>
+            </TemplateColumn>
+
+            <!-- Surface Back Pressure Column (transient hydraulic model) -->
+            <TemplateColumn Title="Back pressure" CellStyle="width: 30%;" Sortable="false">
+                <HeaderTemplate>
+                    <div>
+                        Back pressure @PressureUnit
+                    </div>
+                </HeaderTemplate>
+                <EditTemplate Context="context">
+                    <MudInputWithUnit VariantType="Variant.Text"
+                                      QuantityName="PressureDrilling"
+                                      SIValue="context.Item.SurfaceBackPressure"
+                                      SIValueNullableChanged="val => {
+                                          if (val != null) context.Item.SurfaceBackPressure = (double)val;
+                                      }" />
+                </EditTemplate>
+            </TemplateColumn>
+
             <!-- Delete Button Column -->
             <TemplateColumn CellStyle="width: 5%;">
                 <EditTemplate Context="item">
@@ -94,6 +128,8 @@
     private string TimeUnit { get; set; } = string.Empty;
     private string RotationalVelocityUnit { get; set; } = string.Empty;
     private string AxialVelocityUnit { get; set; } = string.Empty;
+    private string FlowRateUnit { get; set; } = string.Empty;
+    private string PressureUnit { get; set; } = string.Empty;
 
     protected override async Task OnInitializedAsync()
     {
@@ -103,6 +139,8 @@
             TimeUnit = "[" + Parent.GetUnitLabel(BasePhysicalQuantity.QuantityEnum.Time) + "]";
             RotationalVelocityUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.AngularVelocityDrilling) + "]";
             AxialVelocityUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.RateOfPenetrationDrilling) + "]";
+            FlowRateUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling) + "]";
+            PressureUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.PressureDrilling) + "]";
         }
     }
 

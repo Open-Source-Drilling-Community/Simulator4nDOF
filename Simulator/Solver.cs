@@ -15,6 +15,8 @@ using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels;
 using System.Reflection.Metadata.Ecma335;
 
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics;
+
 namespace NORCE.Drilling.Simulator4nDOF.Simulator
 {
     public class Solver
@@ -29,7 +31,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         private LumpedElementModel drillStringModel;
         private IBitRock bitRockModel;
 
-        private ISolverODE<LumpedElementModel> solverODE; 
+        private ISolverODE<LumpedElementModel> solverODE;
+
+        // Transient hydraulic model; null in coupling mode Off. In mode Uncoupled it exchanges nothing with the
+        // mechanics, which keep the static SimulatorFlow.
+        private readonly HydraulicModel? hydraulicModel;
 
         public Solver(SimulationParameters simulationParameters, in DataModel.Configuration configuration)
         {
@@ -56,8 +62,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 SolverType.VerletMethod => solverODE = new VerletMethod(simulationParameters),
                 _ => throw new ArgumentException($"Unknown SolverType: {simulationParameters.SolverType}")
             };
-            
+
+            if (configuration.HydraulicCouplingMode != HydraulicCouplingMode.Off)
+            {
+                hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore);
+                output.Hydraulics = hydraulicModel;
+            }
         }
+
+        /// <summary>The transient hydraulic model, or null in coupling mode Off.</summary>
+        public HydraulicModel? Hydraulics => hydraulicModel;
 
         public (State, Output, Input) OuterStep(SetPoints setPoints)
         {
@@ -105,6 +119,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 {
                     AddNewLumpedElement();
                 }
+            }
+
+            // Hydraulics over [t, t + Δt] before the mechanics (section 3.6 of the integration plan); in mode
+            // Uncoupled nothing is written to parameters.Flow.
+            if (hydraulicModel != null)
+            {
+                hydraulicModel.SetBoundaryConditions(setPoints.FlowRate, setPoints.SurfaceBackPressure);
+                hydraulicModel.Advance(parameters.OuterLoopTimeStep);
             }
             InnerStep();
             output.UpdateSSI(state.Step * parameters.OuterLoopTimeStep);

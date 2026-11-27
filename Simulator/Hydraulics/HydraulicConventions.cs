@@ -36,6 +36,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         public const double MinimumEcdVerticalDepth = 10.0;
 
         /// <summary>
+        /// Default vapour pressure of the liquid [Pa]: water at 20 °C. A pressure floor more than a property:
+        /// once the pressure reaches it, a column separates (for example when the mud in the string free-falls
+        /// after the pumps stop) instead of the pressure turning negative.
+        /// </summary>
+        public const double DefaultVapourPressure = 2.3e3;
+
+        /// <summary>
         /// Equivalent circulating density (p − p_atm)/(g·TVD) [kg/m³], or NaN above
         /// <paramref name="minimumVerticalDepth"/>.
         /// </summary>
