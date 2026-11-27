@@ -27,9 +27,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         // Transient hydraulic model. Off keeps the static flow model only; Uncoupled runs the hydraulics next to
         // the mechanics without exchange (OneWay and TwoWay come with later stages and are rejected for now).
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
+        // A positive length refines the grid below the spacing that the CFL condition gives at the outer time
+        // step; the hydraulics then take several sub-steps per outer step (finer profiles, more computation).
         public double HydraulicGridLength { get; set; } = 0;                 // [m] largest grid spacing of the hydraulic model (0 - derived from the time step)
+        // The surface back pressure ramps over the same time; 0 applies each set point at once.
         public double HydraulicPumpRampTime { get; set; } = 5;               // [s] time for the pump rate to move from one set point to the next
+        // C_d in the orifice law ṁ = C_d·A·√(2ρ·Δp) of the nozzles, A being the total flow area of the bit
+        // (0.75 in² when the drill string does not give it); in (0, 1], otherwise the service uses 0.95.
         public double BitNozzleDischargeCoefficient { get; set; } = 0.95;    // [-] discharge coefficient of the bit nozzles
+        // The other models are placeholders for now: a simulation that selects one fails when it starts.
         public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian; // only Newtonian until stage 4
         public double HydraulicViscosity { get; set; } = 0.02;               // [Pa.s] viscosity of the Newtonian model
     }

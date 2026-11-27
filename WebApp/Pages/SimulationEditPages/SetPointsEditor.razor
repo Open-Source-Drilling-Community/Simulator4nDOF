@@ -61,6 +61,7 @@
             </TemplateColumn>
 
             <!-- Flow Rate Column (transient hydraulic model) -->
+            @* Pump rate of the set point, shown and entered in the unit chosen for VolumetricFlowrateDrilling and stored in SI (m³/s at pump-suction conditions); an emptied field gives null, which keeps the previous value *@
             <TemplateColumn Title="Flow rate" CellStyle="width: 30%;" Sortable="false">
                 <HeaderTemplate>
                     <div>
@@ -78,6 +79,7 @@
             </TemplateColumn>
 
             <!-- Surface Back Pressure Column (transient hydraulic model) -->
+            @* Back pressure at the annulus outlet, added to the wellhead pressure: entered in the unit chosen for PressureDrilling and stored in Pa; null keeps the previous value *@
             <TemplateColumn Title="Back pressure" CellStyle="width: 30%;" Sortable="false">
                 <HeaderTemplate>
                     <div>
@@ -128,6 +130,7 @@
     private string TimeUnit { get; set; } = string.Empty;
     private string RotationalVelocityUnit { get; set; } = string.Empty;
     private string AxialVelocityUnit { get; set; } = string.Empty;
+    // Unit labels of the two hydraulic column headers, from the unit choices of the parent page
     private string FlowRateUnit { get; set; } = string.Empty;
     private string PressureUnit { get; set; } = string.Empty;
 
@@ -139,6 +142,7 @@
             TimeUnit = "[" + Parent.GetUnitLabel(BasePhysicalQuantity.QuantityEnum.Time) + "]";
             RotationalVelocityUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.AngularVelocityDrilling) + "]";
             AxialVelocityUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.RateOfPenetrationDrilling) + "]";
+            // Same quantities as the MudInputWithUnit fields of the hydraulic columns, so header and values agree
             FlowRateUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling) + "]";
             PressureUnit = "[" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.PressureDrilling) + "]";
         }

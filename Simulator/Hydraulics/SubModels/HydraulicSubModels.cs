@@ -8,8 +8,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
 {
     /// <summary>
     /// The closure laws selected for a hydraulic branch (section 4.4 of the integration plan). The solver
-    /// sees these interfaces only. Tests build the container by hand; a factory reading the configuration
-    /// comes with stage 5.
+    /// sees these interfaces only. Tests build the container by hand; <see cref="HydraulicSubModelFactory"/>
+    /// builds it from the simulation configuration (stage 5).
     /// </summary>
     public sealed class HydraulicSubModels
     {
@@ -34,11 +34,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         /// <summary>
         /// Vapour pressure of the liquid [Pa], the floor of the pressure: below it the liquid column separates
         /// and a vapour cavity forms (discrete vapour cavity model, see <c>ConduitBranch</c>).
+        /// Defaults to <see cref="HydraulicConventions.DefaultVapourPressure"/>, water at 20 °C.
         /// </summary>
         public double VapourPressure { get; init; } = HydraulicConventions.DefaultVapourPressure;
 
         /// <summary>The friction law that applies to a cross-section.</summary>
         public IWallFrictionModel FrictionFor(FlowGeometry geometry) =>
+            // Annular sections take the annulus law; pipes take the pipe law
             geometry == FlowGeometry.Annulus ? AnnulusFriction : PipeFriction;
     }
 }

@@ -38,12 +38,21 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public double AnnulusRoughness { get; init; } = 4.6e-5;
 
         /// <summary>Grid spacing for a sound speed: (|u| + c)·Δt_h/Cr [m].</summary>
+        /// <remarks>
+        /// The distance the fastest characteristic travels in Δt_h, divided by Cr_target: at this spacing the
+        /// Courant number (|u| + c)·Δt_h/Δs equals Cr_target exactly.
+        /// </remarks>
         public double GridSpacing(double soundSpeed) => (soundSpeed + VelocityMargin) * TimeStep / TargetCourantNumber;
 
         /// <summary>Shortest conduit, two grid intervals at the target Courant number [m]. Shorter passages are lumped.</summary>
         public double MinimumConduitLength(double soundSpeed) => 2.0 * GridSpacing(soundSpeed);
 
         /// <summary>Number of intervals of a conduit of length L: the grid rule of section 3.5, two at least.</summary>
+        /// <remarks>
+        /// The rule takes the largest N with (|u| + c)·Δt_h/(L/N) ≤ Cr_target, so the Courant number of the
+        /// conduit never exceeds the target. Raising N to two for a conduit shorter than
+        /// <see cref="MinimumConduitLength"/> breaks that bound; the network then takes sub-steps.
+        /// </remarks>
         public int IntervalCount(double length, double soundSpeed) =>
             Math.Max(2, HydraulicTimeStepping.IntervalCount(length, soundSpeed + VelocityMargin, TimeStep, TargetCourantNumber));
     }
@@ -88,6 +97,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// <summary>A quantity tabulated against measured depth, interpolated linearly and held constant outside.</summary>
     public sealed class DepthProfile
     {
+        // Tabulated MDs in increasing order [m], and the values at them
         private readonly double[] depth;
         private readonly double[] value;
 
@@ -99,6 +109,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             ArgumentNullException.ThrowIfNull(value);
             if (depth.Count == 0 || depth.Count != value.Count)
                 throw new ArgumentException("A depth profile needs as many values as depths, at least one.");
+            // Sort the pairs by MD through a permutation of the indices, which keeps each value with its depth,
+            // so that At can bisect
             int[] order = Enumerable.Range(0, depth.Count).OrderBy(i => depth[i]).ToArray();
             this.depth = order.Select(i => depth[i]).ToArray();
             this.value = order.Select(i => value[i]).ToArray();
@@ -107,14 +119,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Value at an MD.</summary>
         public double At(double measuredDepth)
         {
+            // Constant extrapolation above the first and below the last tabulated MD
             if (measuredDepth <= depth[0])
                 return value[0];
             if (measuredDepth >= depth[^1])
                 return value[^1];
+            // Bisection: an exact hit returns the tabulated value; otherwise BinarySearch returns the complement
+            // of the index of the first tabulated MD larger than the point
             int upper = Array.BinarySearch(depth, measuredDepth);
             if (upper >= 0)
                 return value[upper];
             upper = ~upper;
+            // Linear interpolation between the two tabulated points around the MD
             double fraction = (measuredDepth - depth[upper - 1]) / (depth[upper] - depth[upper - 1]);
             return value[upper - 1] + fraction * (value[upper] - value[upper - 1]);
         }
@@ -122,6 +138,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Largest value over [top, bottom], tabulated points and ends included.</summary>
         public double MaximumOver(double top, double bottom)
         {
+            // A piecewise-linear function reaches its maximum over an interval at one of its ends or at a
+            // tabulated point inside it, so these are the only candidates
             double maximum = Math.Max(At(top), At(bottom));
             for (int i = 0; i < depth.Length; i++)
             {
@@ -138,6 +156,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// </summary>
     public sealed class PathSegment
     {
+        /// <summary>Creates the output segment of an item of a path, with the item's extent and contents.</summary>
         internal PathSegment(double topDepth, double bottomDepth, double area, ConduitBranch? branch, HydraulicLink? link, bool downward)
         {
             TopDepth = topDepth;
@@ -167,21 +186,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public bool Downward { get; }
 
         /// <summary>Node at the top of a lumped element.</summary>
+        /// <remarks>
+        /// Links run along the normal flow, from node 1 to node 2: downwards in the string, so node 1 is at the
+        /// top; upwards in the annulus, so node 2 is.
+        /// </remarks>
         private HydraulicNode? TopNode => Link == null ? null : Downward ? Link.Node1 : Link.Node2;
 
         /// <summary>Node at the bottom of a lumped element.</summary>
         private HydraulicNode? BottomNode => Link == null ? null : Downward ? Link.Node2 : Link.Node1;
 
+        /// <summary>Abscissa s of the segment's conduit at an MD [m].</summary>
+        /// <remarks>
+        /// s runs with the normal flow, as the conduit was built: from the top in the string (s = MD − top),
+        /// from the bottom in the annulus (s = bottom − MD).
+        /// </remarks>
         private double Abscissa(double measuredDepth) => Downward ? measuredDepth - TopDepth : BottomDepth - measuredDepth;
 
+        /// <summary>Position of an MD between the top (0) and the bottom (1) of the segment, clamped; 0 when the segment has no length.</summary>
         private double Fraction(double measuredDepth) =>
             BottomDepth > TopDepth ? Math.Clamp((measuredDepth - TopDepth) / (BottomDepth - TopDepth), 0.0, 1.0) : 0.0;
 
         /// <summary>Pressure at an MD inside the segment [Pa].</summary>
         public double PressureAt(double measuredDepth)
         {
+            // Conduit: interpolation on its grid at the abscissa of the MD
             if (Branch != null)
                 return Branch.PressureAt(Abscissa(measuredDepth));
+            // Lumped element: its inside is not resolved, so the pressure is drawn as a straight line between the
+            // pressures of its top and bottom nodes
             double fraction = Fraction(measuredDepth);
             return (1.0 - fraction) * TopNode!.Pressure + fraction * BottomNode!.Pressure;
         }
@@ -189,6 +221,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Density at an MD inside the segment [kg/m³].</summary>
         public double DensityAt(double measuredDepth)
         {
+            // Conduit: interpolation on its grid; lumped element: straight line between its two nodes
             if (Branch != null)
                 return Branch.DensityAt(Abscissa(measuredDepth));
             double fraction = Fraction(measuredDepth);
@@ -198,8 +231,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Velocity at an MD, positive in the direction of normal circulation [m/s].</summary>
         public double VelocityAt(double measuredDepth)
         {
+            // Conduit: its velocity is positive towards increasing s, which is the direction of normal circulation
             if (Branch != null)
                 return Branch.VelocityAt(Abscissa(measuredDepth));
+            // Lumped element: mean velocity u = ṁ/(ρA) from the link's mass rate (positive from node 1 to node 2,
+            // with the normal circulation) and the item's flow area
             return Link!.MassRate / (DensityAt(measuredDepth) * Area);
         }
     }
@@ -227,19 +263,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// </remarks>
     public sealed class CirculationSystem
     {
+        // Items (conduits and lumped elements) in flow order: the string from its top down to N1, the annulus
+        // from N2 up to the outlet
         private readonly List<Item> stringItems;
         private readonly List<Item> annulusItems;
+        // Nodes between the items, one more than the items: item k joins node k (upstream) to node k + 1
         private readonly HydraulicNode[] stringNodes;
         private readonly HydraulicNode[] annulusNodes;
         private readonly CirculationSystemDefinition definition;
+        // Steady march through the closures of the transient model, for the initial state
         private readonly SteadyStateMarch march;
 
         /// <summary>An item of a path: a conduit or a lumped element between two nodes.</summary>
+        /// <param name="TopDepth">MD of the top of the item [m].</param>
+        /// <param name="BottomDepth">MD of the bottom of the item [m].</param>
+        /// <param name="Area">
+        /// Flow area [m²]; for a run of short sections lumped together, the volume-equivalent area
+        /// V/(bottom − top).
+        /// </param>
+        /// <param name="Branch">The conduit, or null for a lumped element.</param>
+        /// <param name="Element">The lumped element, or null for a conduit.</param>
+        /// <param name="Name">Name used in messages and outputs.</param>
         private sealed record Item(double TopDepth, double BottomDepth, double Area, ConduitBranch? Branch, ResistanceElement? Element, string Name)
         {
+            /// <summary>The link of a lumped element, set when the item is connected to its nodes; null for a conduit.</summary>
             public HydraulicLink? Link { get; set; }
         }
 
+        /// <summary>Builds the items, nodes and links of both paths and assembles them into the network.</summary>
         private CirculationSystem(CirculationSystemDefinition definition)
         {
             this.definition = definition;
@@ -248,9 +299,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             HydraulicSubModels subModels = definition.SubModels;
             DrillStringHydraulicGeometry drillString = definition.String;
             Func<double, double> tvd = definition.VerticalDepthAt;
+            // Sound speed along both paths for the fluid at rest: the reference the grid is designed from
             (StringSoundSpeed, AnnulusSoundSpeed) = ReferenceSoundSpeeds();
 
             // String interior, from the top of the string to the component above the bit
+            // Each component is a pipe of its bore diameter (no inner pipe) with the distributed minor loss of its
+            // joint restrictions; the component itself is kept for its tool pressure-loss constants
             var stringSections = drillString.Components
                 .Select(c =>
                 {
@@ -259,11 +313,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     return (c.TopDepth, c.BottomDepth, Diameter: c.InnerDiameter, Inner: 0.0, Loss: c.InteriorLossCoefficient, c.Name, Component: (StringComponentSection?)c);
                 })
                 .ToList();
+            // Conduits and lumped elements in flow order (downwards), with the pipe cross-section, the roughness of
+            // the bore and the sound-speed profile inside the string
             stringItems = Itemize(stringSections, downward: true, FlowGeometry.Pipe, grid.StringRoughness, StringSoundSpeed);
 
             // Open hole below the bit, designed for the sound speed at the bit, the largest along it
             double openHoleLength = definition.HoleDepth - drillString.BitDepth;
             double openHoleDiameter = 0.0;
+            // An open hole longer than round-off (1 µm) needs the hole diameters; it is represented by the
+            // volume-equivalent diameter over its length
             if (openHoleLength > 1e-6)
             {
                 if (definition.HoleDiameterAt == null)
@@ -271,26 +329,36 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 openHoleDiameter = AnnulusHydraulicGeometry.EquivalentHoleDiameter(definition.HoleDiameterAt, drillString.BitDepth, definition.HoleDepth);
             }
             double bitSoundSpeed = AnnulusSoundSpeed.At(drillString.BitDepth);
+            // With an annulus (the U-tube), the open hole is a conduit when it spans at least two grid intervals;
+            // a shorter one is lumped as a storage volume πD²L/4 at N2. Without annulus N2 holds the prescribed
+            // pressure, so the open hole plays no role
             bool openHoleConduit = definition.Annulus != null && openHoleLength >= grid.MinimumConduitLength(bitSoundSpeed);
             OpenHoleStorageVolume = definition.Annulus != null && openHoleLength > 1e-6 && !openHoleConduit
                 ? 0.25 * Math.PI * openHoleDiameter * openHoleDiameter * openHoleLength
                 : 0.0;
 
             // Nodes along the string: N0 (pump), junctions, N1 above the nozzles, then N2 outside the bit
+            // N0 carries the pump's mass rate
             PumpNode = new HydraulicNode("pump", definition.Pump);
+            // N2: without annulus, it holds the prescribed outlet pressure (the annulus pressure at the bit); with
+            // an annulus, it is a junction whose storage is the lumped open hole, if any
             BitOutletNode = definition.Annulus == null
                 ? new HydraulicNode("bit (annulus side)", definition.Outlet)
                 : new HydraulicNode("bit (annulus side)", null, OpenHoleStorageVolume);
+            // Node k sits at the top of item k; the last node, N1, at the bottom of the last item
             stringNodes = new HydraulicNode[stringItems.Count + 1];
             stringNodes[0] = PumpNode;
             for (int k = 1; k < stringItems.Count; k++)
                 stringNodes[k] = new HydraulicNode($"string at {stringItems[k].TopDepth:F1} m");
             stringNodes[^1] = new HydraulicNode("bit (string side)");
             BitInletNode = stringNodes[^1];
+            // Attach the conduit ends to their nodes and create the links of the lumped items
             Connect(stringItems, stringNodes, downward: true);
+            // Bit nozzles: an orifice of the total flow area of the nozzles, from N1 to N2, with no height change
             BitOrifice = new Orifice(drillString.BitTotalFlowArea, definition.BitDischargeCoefficient);
             BitLink = new HydraulicLink("bit nozzles", BitOrifice, BitInletNode, BitOutletNode);
 
+            // Links of the network so far: the lumped items of the string and the bit nozzles
             var links = new List<HydraulicLink>();
             links.AddRange(stringItems.Where(item => item.Link != null).Select(item => item.Link!));
             links.Add(BitLink);
@@ -298,10 +366,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Annulus from the bit to the outlet, and the open hole
             if (definition.Annulus != null)
             {
+                // Each annular section lies between the hole (or casing) wall and the outer diameter of the string,
+                // with the distributed minor loss of the tool joints; tool constants only apply inside the string
                 var annularSections = definition.Annulus
                     .Select(a => (a.TopDepth, a.BottomDepth, Diameter: a.HoleDiameter, Inner: a.StringOuterDiameter, Loss: a.DistributedLossCoefficient, a.Name, Component: (StringComponentSection?)null))
                     .ToList();
+                // Conduits and lumped elements in flow order (upwards from the bit), with the annular cross-section
                 annulusItems = Itemize(annularSections, downward: false, FlowGeometry.Annulus, grid.AnnulusRoughness, AnnulusSoundSpeed);
+                // Node k sits at the bottom of item k: N2 first, then the junctions, and last the outlet, which
+                // holds the prescribed outlet pressure
                 annulusNodes = new HydraulicNode[annulusItems.Count + 1];
                 annulusNodes[0] = BitOutletNode;
                 for (int k = 1; k < annulusItems.Count; k++)
@@ -313,6 +386,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
                 if (openHoleConduit)
                 {
+                    // Open hole: a dead-end pipe of the equivalent hole diameter from N2 down to the bottom of the
+                    // hole, s increasing downwards; its inlet joins N2, its outlet a closed end (no flow)
                     var path = FlowPath.Downward(tvd, drillString.BitDepth, definition.HoleDepth);
                     OpenHole = new ConduitBranch("open hole", ConduitGeometry.Pipe(path, openHoleDiameter, grid.AnnulusRoughness), grid.IntervalCount(openHoleLength, bitSoundSpeed), subModels);
                     BitOutletNode.Connect(OpenHole, FlowPathEnd.Inlet);
@@ -321,29 +396,36 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             else
             {
+                // Drill-string interior alone (stage 2): no annulus items, and N2 is both the bit outlet and the
+                // outlet of the system
                 annulusItems = new List<Item>();
                 annulusNodes = new[] { BitOutletNode };
                 OutletNode = BitOutletNode;
             }
 
             // Nodes that no conduit reaches hold their own pressure
+            // Such a node gets its fluid (PVT law, temperature of the thermal model at its TVD, and TVD) to evaluate
+            // its density, and atmospheric pressure as a placeholder until the initial state is set
             foreach (HydraulicNode node in AllNodes())
             {
                 if (node.HoldsOwnPressure)
                 {
                     double depth = NodeMeasuredDepth(node);
                     double z = tvd(depth);
+                    // Only T is read: dz/ds = 1 is a placeholder, a node has no direction
                     double temperature = subModels.Thermal.Evaluate(new ThermalContext { VerticalDepth = z, VerticalDepthGradient = 1.0, Time = 0.0 }).Temperature;
                     node.WithFluid(subModels.LiquidPvt, temperature, z);
                     node.InitializePressure(HydraulicConventions.AtmosphericPressure);
                 }
             }
 
+            // The network: every conduit (string, annulus and open hole), every node and every link
             var branches = stringItems.Concat(annulusItems).Where(item => item.Branch != null).Select(item => item.Branch!).ToList();
             if (OpenHole != null)
                 branches.Add(OpenHole);
             var nodes = AllNodes().ToList();
             Network = new HydraulicNetwork(branches, nodes, links, grid.TargetCourantNumber);
+            // Segments along MD, for the profiles reported along the string and the annulus
             StringPath = stringItems.Select(item => Segment(item, downward: true)).ToList();
             AnnulusPath = annulusItems.Select(item => Segment(item, downward: false)).ToList();
         }
@@ -351,6 +433,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Builds the network of a circulation system.</summary>
         public static CirculationSystem Build(CirculationSystemDefinition definition)
         {
+            // The pump drives the loop with a mass rate and the outlet closes it with a pressure; no other
+            // combination is supported
             ArgumentNullException.ThrowIfNull(definition);
             if (definition.Pump.Kind != HydraulicBoundaryKind.MassRate)
                 throw new ArgumentException("The pump must prescribe a mass rate.", nameof(definition));
@@ -408,6 +492,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public double StringTopDepth => definition.String.TopDepth;
 
         /// <summary>MD of the annulus outlet [m]; the bit depth without annulus.</summary>
+        /// <remarks>The top of the last annulus item, the shallowest in the upward flow order.</remarks>
         public double OutletDepth => annulusItems.Count > 0 ? annulusItems[^1].TopDepth : BitDepth;
 
         /// <summary>Pressure inside the string at an MD, clamped to the string [Pa].</summary>
@@ -439,9 +524,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             if (!double.IsFinite(massRate))
                 throw new ArgumentOutOfRangeException(nameof(massRate), "The mass rate must be finite.");
+            // The march starts from the outlet pressure, the only pressure known beforehand
             double pressure = definition.Outlet.Evaluate(time);
             if (!(pressure > 0.0))
                 throw new InvalidOperationException($"The outlet pressure {pressure} Pa at t = {time} s is not a positive absolute pressure.");
+            // An outlet node without a conduit end (a lumped last item, or N2 without annulus) holds it itself
             if (OutletNode.HoldsOwnPressure)
                 OutletNode.InitializePressure(pressure);
 
@@ -451,21 +538,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Item item = annulusItems[k];
                 if (item.Branch != null)
                 {
+                    // Conduit: steady flow at ṁ from the known pressure at its outlet (top), marched down to its
+                    // inlet (bottom), which becomes the known pressure of the next item
                     item.Branch.InitializeSteadyFlow(massRate, pressure, FlowPathEnd.Outlet, time);
                     pressure = item.Branch.EndPressure(FlowPathEnd.Inlet);
                 }
                 else
                 {
+                    // Lumped element: the flow enters at its bottom and leaves at its top, so the pressure sought is
+                    // the upstream one, at the bottom
                     pressure = UpstreamPressure(item, massRate, pressure, upstreamDepth: item.BottomDepth, downstreamDepth: item.TopDepth, time);
                 }
+                // The pressure is now that of node k, at the bottom of item k
                 if (annulusNodes[k].HoldsOwnPressure)
                     annulusNodes[k].InitializePressure(pressure);
             }
+            // N2 (also without annulus, where the loop does not run and the pressure is still the outlet pressure)
             if (BitOutletNode.HoldsOwnPressure)
                 BitOutletNode.InitializePressure(pressure);
+            // The open hole is a dead end: at rest, in hydrostatic balance below N2
             OpenHole?.InitializeAtRest(pressure, FlowPathEnd.Inlet, time);
 
             // Bit nozzles
+            // Pressure at N1 that drives ṁ through the orifice into N2, at the fluid temperature at the bit and
+            // with no height change
             double bitTemperature = TemperatureAt(BitDepth, time);
             pressure = march.UpstreamPressureOfElement(BitOrifice, massRate, pressure, 0.0, bitTemperature);
             if (BitInletNode.HoldsOwnPressure)
@@ -477,18 +573,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Item item = stringItems[k];
                 if (item.Branch != null)
                 {
+                    // Conduit: steady flow at ṁ from the known pressure at its outlet (bottom), marched up to its
+                    // inlet (top)
                     item.Branch.InitializeSteadyFlow(massRate, pressure, FlowPathEnd.Outlet, time);
                     pressure = item.Branch.EndPressure(FlowPathEnd.Inlet);
                 }
                 else
                 {
+                    // Lumped element: the flow enters at its top, so the pressure sought is at the top
                     pressure = UpstreamPressure(item, massRate, pressure, upstreamDepth: item.TopDepth, downstreamDepth: item.BottomDepth, time);
                 }
+                // The pressure is now that of node k, at the top of item k (the pump for k = 0)
                 if (stringNodes[k].HoldsOwnPressure)
                     stringNodes[k].InitializePressure(pressure);
             }
 
+            // Derived quantities of the state: link rates from the node pressures, storage volumes, external rates
+            // and time
             Network.Synchronize(time);
+            // The link rates recomputed from the node pressures differ slightly from ṁ (the march and the links
+            // evaluate the element's density differently): set them to ṁ exactly, then recompute the external
+            // rates of the nodes with these rates
             foreach (HydraulicLink link in Network.Links)
                 link.InitializeMassRate(massRate);
             foreach (HydraulicNode node in Network.Nodes)
@@ -499,39 +604,53 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="time">Time of the state [s].</param>
         public void InitializeAtRest(double time) => InitializeSteadyState(0.0, time);
 
+        /// <summary>
+        /// Upstream pressure of a lumped item that carries <paramref name="massRate"/>, from its downstream
+        /// pressure, including the hydrostatic head of the fluid it holds [Pa].
+        /// </summary>
         private double UpstreamPressure(Item item, double massRate, double downstreamPressure, double upstreamDepth, double downstreamDepth, double time)
         {
+            // TVDs of the upstream (z₁) and downstream (z₂) ends: the head ρ·g·(z₂ − z₁) is added to p₁
             double z1 = definition.VerticalDepthAt(upstreamDepth);
             double z2 = definition.VerticalDepthAt(downstreamDepth);
+            // Fluid temperature at the middle of the item
             double temperature = TemperatureAt(0.5 * (upstreamDepth + downstreamDepth), time);
             return march.UpstreamPressureOfElement(item.Element!, massRate, downstreamPressure, z2 - z1, temperature);
         }
 
+        /// <summary>Temperature of the thermal model at an MD [K]; only T is read, so dz/ds = 1 is a placeholder.</summary>
         private double TemperatureAt(double measuredDepth, double time) =>
             definition.SubModels.Thermal.Evaluate(new ThermalContext { VerticalDepth = definition.VerticalDepthAt(measuredDepth), VerticalDepthGradient = 1.0, Time = time }).Temperature;
 
+        /// <summary>Every node of the system once: N0 to N1 along the string, N2, the annulus nodes above N2, and the hole bottom.</summary>
         private IEnumerable<HydraulicNode> AllNodes()
         {
             foreach (HydraulicNode node in stringNodes)
                 yield return node;
+            // N2 is a separate node joined to N1 by the nozzles; the test guards against listing a node twice
             if (!ReferenceEquals(BitOutletNode, stringNodes[^1]))
                 yield return BitOutletNode;
+            // annulusNodes[0] is N2, already listed
             for (int k = 1; k < annulusNodes.Length; k++)
                 yield return annulusNodes[k];
             if (HoleBottomNode != null)
                 yield return HoleBottomNode;
         }
 
+        /// <summary>MD of a node [m], where a node that holds its own pressure takes its fluid temperature and TVD.</summary>
         private double NodeMeasuredDepth(HydraulicNode node)
         {
+            // String node k sits at the top of item k; N1, the last one, is taken at the bit
             int index = Array.IndexOf(stringNodes, node);
             if (index >= 0)
                 return index < stringItems.Count ? stringItems[index].TopDepth : BitDepth;
             if (ReferenceEquals(node, BitOutletNode))
                 return BitDepth;
+            // Annulus node k ≥ 1 sits at the top of item k − 1 (the outlet for the last one)
             index = Array.IndexOf(annulusNodes, node);
             if (index > 0)
                 return annulusItems[index - 1].TopDepth;
+            // The remaining node is the closed end at the bottom of the hole
             return definition.HoleDepth;
         }
 
@@ -548,22 +667,31 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             HydraulicGridSettings grid = definition.Grid;
             // Order along the flow: downwards for the string, upwards for the annulus
             var ordered = downward ? sections.OrderBy(s => s.TopDepth).ToList() : sections.OrderByDescending(s => s.BottomDepth).ToList();
+            // Drop empty sections (no length up to round-off)
             ordered.RemoveAll(s => !(s.BottomDepth - s.TopDepth > 1e-9));
             if (ordered.Count == 0)
                 throw new ArgumentException("A flow path has no section.");
+            // A section is a conduit when it spans at least two grid intervals at the largest sound speed along it,
+            // where the spacing is the largest and the test the strictest
             bool[] isConduit = ordered.Select(s => s.BottomDepth - s.TopDepth >= grid.MinimumConduitLength(soundSpeed.MaximumOver(s.TopDepth, s.BottomDepth))).ToArray();
+            // Every path keeps at least one conduit to carry pressure waves: the longest section, even when short
             if (!isConduit.Any(c => c))
                 isConduit[Enumerable.Range(0, ordered.Count).MaxBy(i => ordered[i].BottomDepth - ordered[i].TopDepth)] = true;
 
             HydraulicSubModels subModels = definition.SubModels;
             Func<double, double> tvd = definition.VerticalDepthAt;
             var items = new List<Item>();
+            // Run of consecutive short sections waiting to be lumped: their elements, extents and fluid volumes
             var pending = new List<(ResistanceElement Element, double Top, double Bottom, double Volume)>();
+            // Closes the current run of short sections into one lumped item
             void FlushPending()
             {
                 if (pending.Count == 0)
                     return;
+                // Several resistances in series carry the same mass rate and add up their pressure losses
                 ResistanceElement element = pending.Count == 1 ? pending[0].Element : new SeriesElement(pending.Select(p => p.Element));
+                // The item spans the whole run; its area is the volume-equivalent one, so that ṁ/(ρA) is the mean
+                // velocity over the run
                 double top = pending.Min(p => p.Top), bottom = pending.Max(p => p.Bottom);
                 double area = pending.Sum(p => p.Volume) / (bottom - top);
                 items.Add(new Item(top, bottom, area, null, element, string.Join(", ", pending.Select(p => p.Element is ToolPressureLoss ? "tool" : "friction"))));
@@ -574,19 +702,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             {
                 var s = ordered[i];
                 double length = s.BottomDepth - s.TopDepth;
+                // An annulus needs an inner pipe; without one, the section is a full pipe
                 bool annulus = crossSection == FlowGeometry.Annulus && s.Inner > 0.0;
+                // Flow area π(D² − D_i²)/4, with D_i = 0 for a pipe
                 double area = 0.25 * Math.PI * (s.Diameter * s.Diameter - (annulus ? s.Inner * s.Inner : 0.0));
                 if (isConduit[i])
                 {
+                    // Close the run of short sections before this one, so that the items stay in flow order
                     FlushPending();
+                    // Split where the sound speed varies too much, each piece with its own grid spacing; the pieces
+                    // come from the top, so the annulus reverses them to follow its upward flow
                     var chunks = Chunks(s.TopDepth, s.BottomDepth, soundSpeed);
                     if (!downward)
                         chunks.Reverse();
                     foreach (var (top, bottom, chunkSoundSpeed) in chunks)
                     {
+                        // s along the flow: from the top of the piece in the string, from its bottom in the annulus
                         FlowPath path = downward ? FlowPath.Downward(tvd, top, bottom) : FlowPath.Upward(tvd, bottom, top);
                         ConduitGeometry geometry = ConduitGeometry.PipeOrAnnulus(path, s.Diameter, annulus ? s.Inner : 0.0, roughness, s.Loss);
                         string name = $"{(downward ? "string" : "annulus")}: {s.Name} {top:F0}–{bottom:F0} m";
+                        // Gridded at the largest sound speed of the piece, so the Courant number stays at most
+                        // Cr_target all along it
                         items.Add(new Item(top, bottom, area, new ConduitBranch(name, geometry, grid.IntervalCount(bottom - top, chunkSoundSpeed), subModels), null, name));
                     }
                 }
@@ -596,17 +732,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     StringComponentSection? component = s.Component;
                     if (component != null && component.HasPressureLossConstants)
                     {
+                        // A tool with pressure-loss constants: Δp = C·Q², C_low below the threshold flow rate and
+                        // C_high above it, a missing constant taking the value of the other; the fluid volume of
+                        // the tool is its storage
                         element = new ToolPressureLoss(component.LowFlowRateConstant ?? component.HighFlowRateConstant!.Value, component.HighFlowRateConstant, component.ThresholdFlowRate, area * length);
                     }
                     else
                     {
+                        // Otherwise the geometric friction of the cross-section over the length, through the wall
+                        // friction law and the rheology of the transient model, plus the distributed minor losses
                         FlowGeometry geometryKind = annulus ? FlowGeometry.Annulus : FlowGeometry.Pipe;
                         element = new ConduitFrictionElement(geometryKind, s.Diameter, annulus ? s.Inner : 0.0, length, roughness,
                             subModels.FrictionFor(geometryKind), subModels.Rheology, s.Loss);
                     }
+                    // The element joins the run until the next conduit or the end of the path
                     pending.Add((element, s.TopDepth, s.BottomDepth, area * length));
                 }
             }
+            // Close the last run
             FlushPending();
             return items;
         }
@@ -618,21 +761,29 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         private List<(double Top, double Bottom, double SoundSpeed)> Chunks(double top, double bottom, DepthProfile soundSpeed)
         {
+            // The sound-speed profile is sampled every 5 m
             const double sampling = 5.0;
             HydraulicGridSettings grid = definition.Grid;
             var chunks = new List<(double, double, double)>();
+            // Current piece: where it starts, and the smallest and largest sound speeds seen in it so far
             double start = top;
             double low = soundSpeed.At(top), high = low;
             double depth = top;
             while (depth < bottom)
             {
+                // Next sample, never beyond the bottom
                 depth = Math.Min(depth + sampling, bottom);
                 double value = soundSpeed.At(depth);
                 double newLow = Math.Min(low, value), newHigh = Math.Max(high, value);
+                // Shortest piece: ten grid intervals at the largest sound speed of the piece
                 double minimumPiece = 10.0 * grid.GridSpacing(newHigh);
+                // Close the piece at this sample once c_max/c_min exceeds the ratio, provided the piece and the
+                // rest both hold ten intervals; otherwise extend it. The ratio is thus a target: a piece can
+                // exceed it by the change over one sample, the last piece by more when the rest is too short
                 if (newHigh > grid.MaximumSoundSpeedRatio * newLow && depth - start >= minimumPiece && bottom - depth >= minimumPiece)
                 {
                     chunks.Add((start, depth, newHigh));
+                    // The next piece starts at this sample, with its sound speed
                     start = depth;
                     low = high = value;
                 }
@@ -642,6 +793,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     high = newHigh;
                 }
             }
+            // The last piece reaches the bottom
             chunks.Add((start, bottom, high));
             return chunks;
         }
@@ -652,22 +804,31 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         private (DepthProfile String, DepthProfile Annulus) ReferenceSoundSpeeds()
         {
+            // The sound speed is sampled every 10 m along each path
             const double sampling = 10.0;
             HydraulicSubModels subModels = definition.SubModels;
+            // Hydrostatic march: the fluid at rest needs no friction law
             var rest = new SteadyStateMarch(subModels.LiquidPvt, subModels.Thermal);
+            // Outlet pressure at the start; one that is not a usable absolute pressure then (for example a
+            // condition ramped from zero) is replaced by atmospheric pressure
             double outletPressure = definition.Outlet.Evaluate(0.0);
             if (!(outletPressure > 0.0) || double.IsInfinity(outletPressure))
                 outletPressure = HydraulicConventions.AtmosphericPressure;
             double bitDepth = definition.String.BitDepth;
             double top = definition.String.TopDepth;
 
+            // Sound speed at sample points of a path, from the hydrostatic pressures and the temperatures of the
+            // fluid at rest, as a profile against MD
             DepthProfile SoundSpeedAlong(FlowPath path, double boundaryPressure, bool upward, double from)
             {
+                // Evenly spaced samples at most 10 m apart, both ends included (the last one exactly at L)
                 int count = Math.Max(2, (int)Math.Ceiling(path.Length / sampling) + 1);
                 double[] s = Enumerable.Range(0, count).Select(k => k == count - 1 ? path.Length : k * path.Length / (count - 1)).ToArray();
                 // Both paths have their known pressure at s = L: the outlet of the annulus, the bit for the string
                 FlowPathProfile profile = rest.AtRest(path, s, boundaryPressure, FlowPathEnd.Outlet);
+                // MD of each sample: s runs up from the bit in the annulus, down from the top in the string
                 double[] depth = s.Select(value => upward ? from - value : from + value).ToArray();
+                // Density and ∂ρ/∂p from the PVT law at the sample's (p, T), then the sound-speed model
                 double[] c = Enumerable.Range(0, count).Select(k =>
                 {
                     var state = subModels.LiquidPvt.Evaluate(profile.Pressure[k], profile.Temperature[k]);
@@ -676,20 +837,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 return new DepthProfile(depth, c);
             }
 
+            // Without annulus, the pressure outside the bit is the outlet pressure itself
             double bitPressure = outletPressure;
             DepthProfile annulus;
             if (definition.Annulus != null && definition.Annulus.Count > 0)
             {
+                // Annulus from the bit up to its outlet, the top of the shallowest annular section
                 double outletDepth = definition.Annulus.Min(section => section.TopDepth);
                 FlowPath path = FlowPath.Upward(definition.VerticalDepthAt, bitDepth, outletDepth);
                 annulus = SoundSpeedAlong(path, outletPressure, upward: true, from: bitDepth);
+                // Hydrostatic pressure at the bottom of the annulus (s = 0); at rest the nozzles lose no pressure,
+                // so it is also the pressure inside the string at the bit
                 bitPressure = rest.AtRest(path, new[] { 0.0 }, outletPressure, FlowPathEnd.Outlet).Pressure[0];
             }
             else
             {
+                // Placeholder while there is no annulus to sample
                 annulus = new DepthProfile(new[] { bitDepth }, new[] { 0.0 });
             }
+            // String interior from its top down to the bit, from the pressure at the bit
             DepthProfile drillString = SoundSpeedAlong(FlowPath.Downward(definition.VerticalDepthAt, top, bitDepth), bitPressure, upward: false, from: top);
+            // Without annulus, the annulus profile is the string's, so that it stays meaningful where it is read
+            // (at the bit)
             if (definition.Annulus == null)
                 annulus = drillString;
             return (drillString, annulus);
@@ -709,11 +878,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Item item = items[k];
                 if (item.Branch != null)
                 {
+                    // Conduit: its inlet (s = 0) at the upstream node, its outlet (s = L) at the downstream node
                     nodes[k].Connect(item.Branch, FlowPathEnd.Inlet);
                     nodes[k + 1].Connect(item.Branch, FlowPathEnd.Outlet);
                 }
                 else
                 {
+                    // Lumped element: a link from node k to node k + 1, with the TVD change Δz = z₂ − z₁ along the
+                    // flow for the hydrostatic head of the fluid it holds
                     double upstreamDepth = downward ? item.TopDepth : item.BottomDepth;
                     double downstreamDepth = downward ? item.BottomDepth : item.TopDepth;
                     double change = definition.VerticalDepthAt(downstreamDepth) - definition.VerticalDepthAt(upstreamDepth);
@@ -722,11 +894,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
         }
 
+        /// <summary>The output segment of an item.</summary>
         private static PathSegment Segment(Item item, bool downward) =>
             new(item.TopDepth, item.BottomDepth, item.Area, item.Branch, item.Link, downward);
 
+        /// <summary>The segment of a path that contains an MD; the shallowest or the deepest one for an MD outside the path.</summary>
         private static PathSegment Find(IReadOnlyList<PathSegment> path, double measuredDepth)
         {
+            // Return the first segment that contains the MD, and track the shallowest and deepest ones meanwhile
             PathSegment? shallowest = null, deepest = null;
             foreach (PathSegment segment in path)
             {
@@ -737,6 +912,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 if (deepest == null || segment.BottomDepth > deepest.BottomDepth)
                     deepest = segment;
             }
+            // Outside the path: its top segment above it, its bottom segment below it
             return measuredDepth < shallowest!.TopDepth ? shallowest : deepest!;
         }
     }

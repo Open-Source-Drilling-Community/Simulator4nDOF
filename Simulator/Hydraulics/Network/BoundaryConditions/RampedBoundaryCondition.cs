@@ -6,11 +6,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryCon
     /// set points, or a choke driven by back-pressure set points (stage 5 of the integration plan).
     /// </summary>
     /// <remarks>
-    /// The value is a function of time for the targets set so far; setting a target does not change the values
-    /// before it was set, so the trapezoidal integration of the boundary flows stays consistent.
+    /// The value is continuous in time: a target set at time t starts its ramp from the value at t, so the
+    /// trapezoidal integration of the boundary flows stays consistent. Times before the last target are not
+    /// evaluated again (the network only moves forward); there the value is held at the ramp's starting value.
     /// </remarks>
     public sealed class RampedBoundaryCondition : IHydraulicBoundaryCondition
     {
+        // The current ramp: from startValue at startTime to targetValue at startTime + RampDuration
         private double startValue;
         private double targetValue;
         private double startTime;
@@ -22,12 +24,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryCon
         {
             if (!double.IsFinite(initialValue))
                 throw new ArgumentOutOfRangeException(nameof(initialValue), "The initial value must be finite.");
+            // A pressure condition must stay a positive absolute pressure
             if (kind == HydraulicBoundaryKind.Pressure && !(initialValue > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(initialValue), "A prescribed pressure must be a positive absolute pressure.");
             if (!(rampDuration >= 0.0) || double.IsInfinity(rampDuration))
                 throw new ArgumentOutOfRangeException(nameof(rampDuration), "The ramp duration must be non-negative and finite.");
             Kind = kind;
             RampDuration = rampDuration;
+            // No ramp yet: start and target are the initial value, and a start at −∞ puts every time after the
+            // end of that ramp, so the value is the initial value until the first new target
             startValue = targetValue = initialValue;
             startTime = double.NegativeInfinity;
         }
@@ -50,8 +55,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryCon
                 throw new ArgumentOutOfRangeException(nameof(target), "The target must be finite.");
             if (Kind == HydraulicBoundaryKind.Pressure && !(target > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(target), "A prescribed pressure must be a positive absolute pressure.");
+            // The same set point repeated at every outer step must not restart the ramp under way
             if (target == targetValue)
                 return;
+            // New ramp from the value at this time, which may lie part-way along the previous ramp: the value
+            // does not jump
             startValue = Evaluate(time);
             targetValue = target;
             startTime = time;
@@ -60,10 +68,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryCon
         /// <inheritdoc/>
         public double Evaluate(double time)
         {
+            // At or before the start of the ramp: its starting value
             if (!(time > startTime))
                 return startValue;
+            // Ramp completed, or no ramp (a step change): the target
             if (RampDuration <= 0.0 || time >= startTime + RampDuration)
                 return targetValue;
+            // Under way: linear interpolation between the starting value and the target
             return startValue + (targetValue - startValue) * (time - startTime) / RampDuration;
         }
     }

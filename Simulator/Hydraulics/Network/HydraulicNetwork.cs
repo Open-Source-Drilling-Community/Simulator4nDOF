@@ -8,12 +8,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// </summary>
     public sealed class HydraulicNetwork
     {
+        // The parts of the network, copied from the constructor's arguments
         private readonly ConduitBranch[] branches;
         private readonly HydraulicNode[] nodes;
         private readonly HydraulicLink[] links;
+        // The nodes sorted by how their pressure is solved: alone with the closed-form node formula (no link
+        // attached), or together with the other nodes of their cluster by Newton (joined by links)
         private readonly HydraulicNode[] simpleNodes;
         private readonly NodeClusterSolver[] clusters;
 
+        /// <summary>A network of conduit branches and nodes, without lumped elements.</summary>
         /// <param name="branches">Conduit branches.</param>
         /// <param name="nodes">Nodes; every branch end must be attached to exactly one of them.</param>
         /// <param name="targetCourantNumber">Cr_target in (0, 1] used by <see cref="Advance"/>.</param>
@@ -22,8 +26,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double targetCourantNumber = HydraulicTimeStepping.DefaultTargetCourantNumber, double startTime = 0.0)
             : this(branches, nodes, Array.Empty<HydraulicLink>(), targetCourantNumber, startTime)
         {
+            // No links: every node is solved alone, in closed form
         }
 
+        /// <summary>A network of conduit branches, nodes and lumped elements between nodes.</summary>
         /// <param name="branches">Conduit branches.</param>
         /// <param name="nodes">Nodes; every branch end must be attached to exactly one of them.</param>
         /// <param name="links">Lumped elements between nodes of the network.</param>
@@ -32,18 +38,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public HydraulicNetwork(IEnumerable<ConduitBranch> branches, IEnumerable<HydraulicNode> nodes, IEnumerable<HydraulicLink> links,
             double targetCourantNumber = HydraulicTimeStepping.DefaultTargetCourantNumber, double startTime = 0.0)
         {
+            // Every collection must be given (an empty list of links is allowed)
             ArgumentNullException.ThrowIfNull(branches);
             ArgumentNullException.ThrowIfNull(nodes);
             ArgumentNullException.ThrowIfNull(links);
+            // Copy into arrays, so that later changes to the caller's collections do not alter the network
             this.branches = branches.ToArray();
             this.nodes = nodes.ToArray();
             this.links = links.ToArray();
+            // Cr_target must lie in (0, 1], the stability range of the explicit branches
             HydraulicTimeStepping.ValidateCourantNumber(targetCourantNumber);
             if (!double.IsFinite(startTime))
                 throw new ArgumentOutOfRangeException(nameof(startTime), "The start time must be finite.");
             TargetCourantNumber = targetCourantNumber;
+            // Check that the parts form a consistent network: every branch end on exactly one node, every node
+            // and link known to the network
             ValidateTopology();
+            // Sort the nodes into those solved alone and the clusters that links join (union-find)
             (simpleNodes, clusters) = BuildClusters();
+            // Derived quantities of the initial state: link rates, node storage and external rates, time
             Synchronize(startTime);
         }
 
@@ -76,9 +89,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             get
             {
+                // Liquid in the conduits: Σ ρ·A·Δs over each branch, less the liquid its cavities displace
                 double mass = 0.0;
                 foreach (ConduitBranch branch in branches)
                     mass += branch.Mass;
+                // Liquid in the storage volumes of the nodes, which include half the volume of each attached
+                // lumped element
                 foreach (HydraulicNode node in nodes)
                     mass += node.StorageMass;
                 return mass;
@@ -96,13 +112,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (!double.IsFinite(time))
                 throw new ArgumentOutOfRangeException(nameof(time), "The time must be finite.");
             Time = time;
+            // A node that only links join has no branch end to take its pressure from, so it must have been
+            // given one with InitializePressure (the negated test also rejects NaN)
             foreach (HydraulicNode node in nodes)
             {
                 if (node.HoldsOwnPressure && !(node.Pressure > 0.0))
                     throw new InvalidOperationException($"Node '{node.Name}' has no branch end: set its pressure with InitializePressure before synchronising.");
             }
+            // Links first: their element laws at the current node pressures give the mass rates, which the
+            // nodes need to balance their flows
             foreach (HydraulicLink link in links)
                 link.SynchronizeMassRate();
+            // Then the nodes: storage volume (their own plus half of each attached element), external rate of
+            // the current level (prescribed, or the one that balances the network flows), counters and cavities
+            // reset
             foreach (HydraulicNode node in nodes)
                 node.Synchronize(time);
         }
@@ -110,9 +133,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Largest time step at <see cref="TargetCourantNumber"/> for the current state: Cr·min(Δs/max(|u| + c)) [s].</summary>
         public double MaximumStableTimeStep()
         {
+            // The tightest branch sets the limit: the time a characteristic needs to cross one interval
             double step = double.PositiveInfinity;
             foreach (ConduitBranch branch in branches)
                 step = Math.Min(step, branch.IntervalLength / branch.MaximumCharacteristicSpeed);
+            // Scaled by Cr_target ≤ 1, so that the feet of the characteristics stay within the intervals next
+            // to the points they reach
             return TargetCourantNumber * step;
         }
 
@@ -123,18 +149,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (!(timeStep > 0.0) || double.IsInfinity(timeStep))
                 throw new ArgumentOutOfRangeException(nameof(timeStep), "The time step must be positive and finite.");
             double newTime = Time + timeStep;
+            // 1. Explicit part, branch by branch: the characteristic constants C⁺ and C⁻ of the new level, from
+            //    the current level interpolated at the feet (a foot outside its interval breaks the CFL condition
+            //    and throws)
             foreach (ConduitBranch branch in branches)
                 branch.ComputeCharacteristics(timeStep);
+            // 2. Interior points of every branch: intersection of the two characteristics, with the discrete
+            //    vapour cavity model where the pressure would fall below the vapour pressure
             foreach (ConduitBranch branch in branches)
                 branch.UpdateInterior(timeStep);
+            // 3. Implicit part, the node pressures of the new level: the closed-form node formula for the nodes
+            //    without links...
             foreach (HydraulicNode node in simpleNodes)
                 node.Solve(newTime, timeStep);
+            // ...and Newton on each cluster of nodes joined by links
             foreach (NodeClusterSolver cluster in clusters)
                 cluster.Solve(newTime, timeStep);
+            // 4. Only once every node is solved, since the node solves read the current level, the new level
+            //    becomes current: the branches evaluate their properties and sources at the new time...
             foreach (ConduitBranch branch in branches)
                 branch.Commit(timeStep, newTime);
+            // ...the links add the mass they carried over the step and take their new rate...
             foreach (HydraulicLink link in links)
                 link.Commit(timeStep);
+            // ...and the nodes their external mass, their cavity and, for link-only nodes, their pressure
             foreach (HydraulicNode node in nodes)
                 node.Commit(timeStep);
             Time = newTime;
@@ -154,25 +192,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double remaining = duration;
             while (remaining > 0.0)
             {
+                // Fewest equal pieces of the remaining time that respect the CFL limit of the current state
                 int pieces = HydraulicTimeStepping.SubStepCount(remaining, MaximumStableTimeStep());
+                // One piece: take exactly the remaining time, so that no round-off remainder is left over
                 double step = pieces == 1 ? remaining : remaining / pieces;
                 Step(step);
                 count++;
                 if (pieces == 1)
                     break;
+                // Several pieces: take only the first, since the speeds |u| + c change with the state; the limit
+                // is evaluated again for the rest
                 remaining -= step;
             }
             LastSubStepCount = count;
             return count;
         }
 
+        /// <summary>Checks that the branches, nodes and links form a consistent network.</summary>
         private void ValidateTopology()
         {
+            // Which node each branch end is attached to, to detect an end claimed by two nodes
             var attached = new Dictionary<(ConduitBranch, FlowPathEnd), string>();
             foreach (HydraulicNode node in nodes)
             {
+                // A node without branch ends must be joined by links and hold its own fluid (WithFluid), since it
+                // has no branch to take its density from
                 if (node.Ends.Count == 0 && (node.Links.Count == 0 || !node.HasOwnFluid))
                     throw new ArgumentException($"Node '{node.Name}' has no branch attached; a node that only links join needs its fluid (WithFluid).");
+                // Every end of the node must belong to a branch of the network and be attached to no other node
                 foreach (var (branch, end) in node.Ends)
                 {
                     if (!branches.Contains(branch))
@@ -181,12 +228,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         throw new ArgumentException($"The {end} of branch '{branch.Name}' is attached to both '{other}' and '{node.Name}'.");
                     attached[(branch, end)] = node.Name;
                 }
+                // Every link that joins the node must be part of the network
                 foreach (HydraulicLink link in node.Links)
                 {
                     if (!links.Contains(link))
                         throw new ArgumentException($"Node '{node.Name}' is attached to link '{link.Name}', which is not in the network.");
                 }
             }
+            // Both ends of every branch need a node, which sets their pressure
             foreach (ConduitBranch branch in branches)
             {
                 foreach (FlowPathEnd end in new[] { FlowPathEnd.Inlet, FlowPathEnd.Outlet })
@@ -195,6 +244,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         throw new ArgumentException($"The {end} of branch '{branch.Name}' is not attached to any node.");
                 }
             }
+            // Both nodes of every link must be in the network
             foreach (HydraulicLink link in links)
             {
                 if (!nodes.Contains(link.Node1) || !nodes.Contains(link.Node2))
@@ -205,8 +255,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Nodes without links, and the connected groups of nodes joined by links.</summary>
         private (HydraulicNode[] SimpleNodes, NodeClusterSolver[] Clusters) BuildClusters()
         {
+            // Union-find over the node indices: every node starts as its own group
             var parent = Enumerable.Range(0, nodes.Length).ToArray();
+            // Root of a node's group, with path compression (each visited node is re-attached to the root)
             int Find(int i) => parent[i] == i ? i : parent[i] = Find(parent[i]);
+            // Every link merges the groups of its two nodes
             foreach (HydraulicLink link in links)
             {
                 int a = Find(Array.IndexOf(nodes, link.Node1));
@@ -214,7 +267,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 if (a != b)
                     parent[a] = b;
             }
+            // Nodes without links are solved alone, with the closed-form node formula
             var simple = nodes.Where(node => node.Links.Count == 0).ToArray();
+            // Nodes with links, grouped by the root of their group: one Newton solver per group, with the links
+            // that start in it (their other node is in the same group, since the link merged the two)
             var groups = Enumerable.Range(0, nodes.Length)
                 .Where(i => nodes[i].Links.Count > 0)
                 .GroupBy(Find)

@@ -23,6 +23,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <summary>Default regularisation flow rate Q_ε [m³/s] (0.1 L/s).</summary>
         public const double DefaultRegularizationFlowRate = 1e-4;
 
+        // Fluid volume inside the tool [m³], which the network gives as storage to the nodes at its ends
         private readonly double storageVolume;
 
         /// <param name="lowFlowRateConstant">C_low ≥ 0 [Pa·s²/m⁶].</param>
@@ -32,7 +33,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <param name="regularizationFlowRate">Q_ε &gt; 0 [m³/s].</param>
         public ToolPressureLoss(double lowFlowRateConstant, double? highFlowRateConstant = null, double? thresholdFlowRate = null, double storageVolume = 0.0, double regularizationFlowRate = DefaultRegularizationFlowRate)
         {
+            // A missing high-flow constant means a single constant at all flow rates
             double high = highFlowRateConstant ?? lowFlowRateConstant;
+            // Validation: finite non-negative constants, at least one of them positive, a finite non-negative
+            // threshold when one is given, a finite non-negative storage volume and a finite positive
+            // regularisation rate (the negated comparisons also catch NaN)
             if (!(lowFlowRateConstant >= 0.0) || double.IsInfinity(lowFlowRateConstant) || !(high >= 0.0) || double.IsInfinity(high))
                 throw new ArgumentOutOfRangeException(nameof(lowFlowRateConstant), "The pressure-loss constants must be non-negative and finite.");
             if (!(lowFlowRateConstant > 0.0 || high > 0.0))
@@ -46,9 +51,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
             // Without a threshold the high-flow constant applies everywhere, unless only the low one is given.
             LowFlowRateConstant = thresholdFlowRate == null && highFlowRateConstant != null ? high : lowFlowRateConstant;
             HighFlowRateConstant = high;
+            // No threshold: Q_t = ∞, so Law always takes its first branch, with the single constant chosen above
             ThresholdFlowRate = thresholdFlowRate ?? double.PositiveInfinity;
             RegularizationFlowRate = regularizationFlowRate;
             this.storageVolume = storageVolume;
+            // The first branch of Law contains zero flow, where R'(0) = C_low·Q_ε/ρ must be positive for the
+            // inversion of ResistanceElement.MassRate
             if (!(LowFlowRateConstant > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(lowFlowRateConstant), "The pressure-loss constant below the threshold must be positive, so that the law is invertible at zero flow.");
         }
@@ -72,11 +80,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         private (double Loss, double Derivative) Law(double flowRate)
         {
             double epsilon2 = RegularizationFlowRate * RegularizationFlowRate;
+            // Up to the threshold: the regularised quadratic law Δp = C_low·Q·√(Q² + Q_ε²) [Pa], ≈ C_low·Q² for
+            // Q ≫ Q_ε and linear near zero flow, with dΔp/dQ = C_low·(√(Q² + Q_ε²) + Q²/√(Q² + Q_ε²)) [Pa·s/m³]
             if (flowRate <= ThresholdFlowRate)
             {
                 double root = Math.Sqrt(flowRate * flowRate + epsilon2);
                 return (LowFlowRateConstant * flowRate * root, LowFlowRateConstant * (root + flowRate * flowRate / root));
             }
+            // Above the threshold: the (regularised) loss reached at Q_t plus C_high·(Q² − Q_t²), so the law is
+            // continuous at Q_t; its slope 2·C_high·Q jumps there when the constants differ
             double threshold = ThresholdFlowRate;
             double atThreshold = LowFlowRateConstant * threshold * Math.Sqrt(threshold * threshold + epsilon2);
             return (atThreshold + HighFlowRateConstant * (flowRate * flowRate - threshold * threshold), 2.0 * HighFlowRateConstant * flowRate);
@@ -87,7 +99,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         {
             if (!(context.Density > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(context), "The density must be positive.");
+            // Volumetric rate through the tool, Q = ṁ/ρ [m³/s]
             double flowRate = massRate / context.Density;
+            // The law is odd: evaluate it at |Q| and give the loss the sign of Q. Chain rule for the slope,
+            // dR/dṁ = (dΔp/dQ)·(dQ/dṁ) = (dΔp/dQ)/ρ, positive in both directions
             (double loss, double derivative) = Law(Math.Abs(flowRate));
             return new ResistanceLoss(Math.Sign(flowRate) * loss, derivative / context.Density);
         }

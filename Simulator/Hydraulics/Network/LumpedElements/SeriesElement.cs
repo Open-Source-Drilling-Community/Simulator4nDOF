@@ -6,11 +6,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
     /// </summary>
     public sealed class SeriesElement : ResistanceElement
     {
+        // The resistances in flow order, from node 1 to node 2
         private readonly ResistanceElement[] elements;
 
         /// <param name="elements">The resistances, from node 1 to node 2; at least one.</param>
         public SeriesElement(IEnumerable<ResistanceElement> elements)
         {
+            // Copy the sequence once (fixed order, no deferred enumeration), then reject an empty list and
+            // null entries
             ArgumentNullException.ThrowIfNull(elements);
             this.elements = elements.ToArray();
             if (this.elements.Length == 0)
@@ -22,12 +25,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <summary>The resistances, from node 1 to node 2.</summary>
         public IReadOnlyList<ResistanceElement> Elements => elements;
 
+        // The fluid volumes of all the parts together [m³], given as storage to the nodes at the two ends
         /// <inheritdoc/>
         public override double StorageVolume => elements.Sum(element => element.StorageVolume);
 
         /// <inheritdoc/>
         public override ResistanceLoss PressureLoss(double massRate, in LumpedElementContext context)
         {
+            // The same mass rate crosses every part, so the losses and their slopes add up:
+            // R(ṁ) = Σ R_k(ṁ) and R'(ṁ) = Σ R_k'(ṁ). Every part sees the same fluid and end pressures. The sum has
+            // no closed-form inverse, so ṁ(Δp) comes from the iterative inverse of the base class, even when a
+            // part has one (an orifice).
             double loss = 0.0, derivative = 0.0;
             foreach (ResistanceElement element in elements)
             {

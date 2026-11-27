@@ -31,6 +31,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public List<double> BuildUpRate { get; set; } = new List<double>() { };
 
         // Transient hydraulic model, at the depths of Depth; empty when Config.HydraulicCouplingMode is Off
+        // One value per entry of Depth, interpolated in the hydraulic grid; also empty in the profiles logged
+        // after a failure of the hydraulic model. Velocities are positive in the direction of circulation.
         public List<double> StringPressure { get; set; } = new List<double>() { };    // [Pa] absolute
         public List<double> AnnulusPressure { get; set; } = new List<double>() { };   // [Pa] absolute
         public List<double> AnnulusECD { get; set; } = new List<double>() { };        // [kg/m3]; above 10 m TVD, where it is not defined, the value at the shallowest depth where it is

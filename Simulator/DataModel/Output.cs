@@ -70,6 +70,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public bool SimulationHealthy;
 
         /// <summary>The transient hydraulic model, read for its outputs; null in hydraulic coupling mode Off.</summary>
+        /// <remarks>
+        /// Set by <see cref="Solver"/> when it builds the model. The service reads the hydraulic scalars and
+        /// profiles from it whenever it logs those of the mechanics; the hydraulic state is always that of the
+        /// end of the last outer step.
+        /// </remarks>
         public HydraulicModel? Hydraulics;
         public Output(in SimulationParameters parameters, in Configuration config)
         {

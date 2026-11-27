@@ -23,6 +23,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="rheology">Rheology at the local pressure and temperature.</param>
         public static double Force(IWallFrictionModel friction, ConduitGeometry geometry, double velocity, double density, IRheologyModel rheology)
         {
+            // Wall shear stresses τ_i (string outer surface of an annulus, zero in a pipe) and τ_o (pipe wall,
+            // casing or hole), positive when they drag the fluid towards −s. Both walls are at rest: the string
+            // velocity only enters once the hydraulics are coupled to the mechanics (stage 6)
             WallShearStresses stresses = friction.Evaluate(new WallFrictionContext
             {
                 Geometry = geometry.CrossSection,
@@ -35,7 +38,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Roughness = geometry.Roughness,
                 Rheology = rheology
             });
+            // Shear force per unit length on the wetted perimeters, divided by the flow area: a force per unit
+            // volume of fluid [N/m³]
             double wall = (stresses.InnerWall * geometry.InnerPerimeter + stresses.OuterWall * geometry.OuterPerimeter) / geometry.Area;
+            // Plus the minor losses spread along the conduit (tool joints), K_d·ρ·u|u|/2, which opposes the flow
             return wall + 0.5 * geometry.DistributedLossCoefficient * density * velocity * Math.Abs(velocity);
         }
     }

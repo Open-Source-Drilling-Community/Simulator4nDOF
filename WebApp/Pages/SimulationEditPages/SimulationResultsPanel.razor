@@ -9,6 +9,7 @@
 @*<MudText Class="mt-4 mb-4" Typo="Typo.h6">Simulation results</MudText>*@
 <MudLayout>
 
+    @* Start and end time sliders of the time-based tabs, the hydraulic tab (3) included *@
     @if (activeTab == 0 || activeTab == 2 || activeTab == 3)
     {
         <MudPaper Elevation="1" Class="pa-3 mb-2">
@@ -214,6 +215,7 @@
             </MudGrid>
         </MudTabPanel>
         <MudTabPanel Text="Hydraulics">
+            @* Without hydraulic scalars (coupling mode Off) a hint replaces the profile-time slider, and the charts below stay empty *@
             @if (!HasHydraulicResults)
             {
                 <MudAlert Severity="Severity.Info" Dense="true">
@@ -222,12 +224,14 @@
             }
             else
             {
+                @* Selects the logged profile drawn in the depth charts (the same index as in the profile tab); pressures are drawn as gauge pressures, p − p_atm *@
                 <MudPaper Elevation="0" Class="pa-1 mb-2">
                     <MudText Typo="Typo.caption" Color="Color.Secondary">Profiles at t = @selectedProfileTime.ToString("F2") s; pressures are gauge pressures</MudText>
                     <MudSlider T="double" Value="@selectedProfileIndex" ValueChanged="OnProfileIndexChanged"
                                Min="0" Max="@((Results?.Profiles?.Count ?? 1) - 1)" Step="1" Immediate="true" Color="Color.Primary" Style="max-width: 400px;" />
                 </MudPaper>
             }
+            @* Time series between the start and end times: SPP and BHP, ECD at the bit, flow in and out, pit gain, bit pressure drop *@
             <MudGrid>
                 <MudItem xs="6">
                     <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_hydraulicPressureLayout" @bind-Data="_hydraulicPressureTraces" @ref="_hydraulicPressureChart" />
@@ -244,6 +248,7 @@
                 <MudItem xs="6">
                     <PlotlyChart style="height: 25vh;" @bind-Config="_config" @bind-Layout="_bitPressureDropLayout" @bind-Data="_bitPressureDropTraces" @ref="_bitPressureDropChart" />
                 </MudItem>
+                @* Depth profiles at the selected time: string and annulus pressures, annulus ECD *@
                 <MudItem xs="3">
                     <PlotlyChart style="height: 50vh; min-height: 200px; width: 100%" @bind-Config="_config" @bind-Layout="_pressureProfileLayout" @bind-Data="_pressureProfileTraces" @ref="_pressureProfileChart" />
                 </MudItem>
@@ -712,8 +717,11 @@
 
     // Hydraulic charts (transient hydraulic model, coupling mode Uncoupled)
     private const double AtmosphericPressure = 101325.0;   // [Pa] pressures are shown as gauge pressures
+    // The service logs hydraulic scalars only when the hydraulic model runs: their presence decides what the tab shows
     private bool HasHydraulicResults => (Results?.Scalars?.TopOfStringPressure?.Count ?? 0) > 0;
 
+    // Trace lists bound to the charts: SPP and BHP share a chart, as do flow in and out, and the string and
+    // annulus pressure profiles. DrawHydraulicsAsync replaces the X and Y of the traces before each redraw.
     IList<ITrace> _hydraulicPressureTraces = new List<ITrace>();
     IList<ITrace> _ecdTraces = new List<ITrace>();
     IList<ITrace> _flowRateTraces = new List<ITrace>();
@@ -731,6 +739,7 @@
     ITrace _stringPressureProfileTrace = new Scatter() { Name = "String", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
     ITrace _annulusPressureProfileTrace = new Scatter() { Name = "Annulus", ShowLegend = true, Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
     ITrace _ecdProfileTrace = new Scatter() { Name = "Annulus ECD", Mode = ModeFlag.Lines, X = new List<object>(), Y = new List<object>() };
+    // Chart references (set by @ref, used to redraw with React) and their layouts, built in CreateLayouts
     private PlotlyChart _hydraulicPressureChart;
     private Layout _hydraulicPressureLayout = new Layout();
     private PlotlyChart _ecdChart;
@@ -909,6 +918,7 @@
         _sensorBendingMomentTraces.Add(_sensorBendingMomentYTrace);
         _sensorTensionTraces.Add(_sensorTensionTrace);
         _sensorTorqueTraces.Add(_sensorTorqueTrace);
+        // Hydraulic tab: each trace into the list of its chart
         _hydraulicPressureTraces.Add(_sppTrace);
         _hydraulicPressureTraces.Add(_bhpTrace);
         _ecdTraces.Add(_ecdTrace);
@@ -1411,6 +1421,8 @@
             _sensorTorqueLayout = CreateLayoutTimeBased("Time", "Torque [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.TorqueDrilling) + "]", false);
 
             // Hydraulic layouts
+            // Axis titles carry the units chosen in the parent page for the unit-conversion quantities PressureDrilling,
+            // MassDensityDrilling, VolumetricFlowrateDrilling and Volume (a base quantity); pressures are gauge
             string pressureUnit = Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.PressureDrilling);
             string densityUnit = Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.MassDensityDrilling);
             _hydraulicPressureLayout = CreateLayoutTimeBased("Time", "Pressure, gauge [" + pressureUnit + "]", false);
@@ -1418,6 +1430,8 @@
             _flowRateLayout = CreateLayoutTimeBased("Time", "Flow rate [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.VolumetricFlowrateDrilling) + "]", false);
             _pitVolumeLayout = CreateLayoutTimeBased("Time", "Pit volume change [" + Parent.GetUnitLabel(BasePhysicalQuantity.QuantityEnum.Volume) + "]", false);
             _bitPressureDropLayout = CreateLayoutTimeBased("Time", "Bit pressure drop [" + pressureUnit + "]", false);
+            // Depth profiles: the value along x, the measured depth along a reversed y axis kept at or below the
+            // surface, with the margins of the other depth charts; a legend for the two pressure traces
             _pressureProfileLayout = CreateLayoutDepthBasedWithLegend("Pressure, gauge [" + pressureUnit + "]", "Measured depth [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.DepthDrilling) + "]", null, 0.0001, null, marginDepth);
             _ecdProfileLayout = CreateLayoutDepthBased("Annulus ECD [" + densityUnit + "]", "Measured depth [" + Parent.GetUnitLabel(DrillingPhysicalQuantity.QuantityEnum.DepthDrilling) + "]", null, 0.0001, null, marginDepth);
         }
@@ -1426,11 +1440,15 @@
     /// <summary>Draws the hydraulic tab: time series between the start and end indices, profiles at the selected time.</summary>
     private async Task DrawHydraulicsAsync(CancellationToken ct)
     {
+        // Nothing to draw without the unit choices of the parent page or without hydraulic results
         if (Parent == null || Results?.Scalars == null || !HasHydraulicResults)
             return;
         var scalars = Results.Scalars;
+        // Common length of the series: the hydraulic lists stop growing if the hydraulic model failed, so they
+        // can be shorter than Time; up to that length, entry i of every list belongs to Time[i]
         int count = new[] { scalars.Time.Count, scalars.TopOfStringPressure.Count, scalars.BottomholePressure?.Count ?? 0, scalars.ECDAtBit?.Count ?? 0,
                             scalars.FlowRateIn?.Count ?? 0, scalars.FlowRateOut?.Count ?? 0, scalars.PitVolumeChange?.Count ?? 0, scalars.BitPressureDrop?.Count ?? 0 }.Min();
+        // New data lists for the traces (Plotly takes lists of objects)
         var x = new List<object>();
         var spp = new List<object>();
         var bhp = new List<object>();
@@ -1439,6 +1457,8 @@
         var flowOut = new List<object>();
         var pit = new List<object>();
         var bitDrop = new List<object>();
+        // The time window of the sliders; every value converted from SI to the unit chosen for its quantity,
+        // the absolute pressures first made gauge by subtracting the atmospheric pressure
         for (int i = (int)startIndex; i <= endIndex && i < count; i++)
         {
             x.Add(scalars.Time.ElementAt(i));
@@ -1450,6 +1470,7 @@
             pit.Add(Parent.FromSI(scalars.PitVolumeChange.ElementAt(i), BasePhysicalQuantity.QuantityEnum.Volume));
             bitDrop.Add(Parent.FromSI(scalars.BitPressureDrop.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.PressureDrilling));
         }
+        // The new lists replace the data of the time-series traces
         ((Scatter)_sppTrace).X = x; ((Scatter)_sppTrace).Y = spp;
         ((Scatter)_bhpTrace).X = x; ((Scatter)_bhpTrace).Y = bhp;
         ((Scatter)_ecdTrace).X = x; ((Scatter)_ecdTrace).Y = ecd;
@@ -1465,10 +1486,14 @@
         var depths = new List<object>();
         if (Results.Profiles != null && Results.Profiles.Count > 0)
         {
+            // The selected index may be out of range (for example after the results were replaced): clamp it
             int index = Math.Clamp(selectedProfileIndex, 0, Results.Profiles.Count - 1);
             var profile = Results.Profiles.ElementAt(index);
+            // Time shown in the caption above the profile slider
             selectedProfileTime = profile.Time;
+            // Profiles logged after a hydraulic failure have empty hydraulic lists: nothing is drawn for them
             int points = new[] { profile.Depth?.Count ?? 0, profile.StringPressure?.Count ?? 0, profile.AnnulusPressure?.Count ?? 0, profile.AnnulusECD?.Count ?? 0 }.Min();
+            // Depths and values converted to the chosen units; pressures made gauge
             for (int i = 0; i < points; i++)
             {
                 depths.Add(Parent.FromSI(profile.Depth.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.DepthDrilling));
@@ -1477,13 +1502,16 @@
                 annulusEcd.Add(Parent.FromSI(profile.AnnulusECD.ElementAt(i), DrillingPhysicalQuantity.QuantityEnum.MassDensityDrilling));
             }
         }
+        // Depth profiles: the values along x, the depths along y
         ((Scatter)_stringPressureProfileTrace).X = stringPressure; ((Scatter)_stringPressureProfileTrace).Y = depths;
         ((Scatter)_annulusPressureProfileTrace).X = annulusPressure; ((Scatter)_annulusPressureProfileTrace).Y = depths;
         ((Scatter)_ecdProfileTrace).X = annulusEcd; ((Scatter)_ecdProfileTrace).Y = depths;
 
+        // Redraw the hydraulic charts, unless a newer request has cancelled this drawing
         if (ct.IsCancellationRequested) return;
         foreach (var chart in new[] { _hydraulicPressureChart, _ecdChart, _flowRateChart, _pitVolumeChart, _bitPressureDropChart, _pressureProfileChart, _ecdProfileChart })
         {
+            // A chart reference stays null until its tab has been rendered
             if (chart != null)
                 await InvokeAsync(async () => await chart.React());
         }
@@ -2461,6 +2489,7 @@
                     }
                     else if (activeTab == 3)
                     {
+                        // Hydraulics tab: time series and depth profiles of the transient hydraulic model
                         await DrawHydraulicsAsync(ct);
                     }
 

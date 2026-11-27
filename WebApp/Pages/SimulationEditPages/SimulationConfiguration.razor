@@ -72,6 +72,7 @@
     <MudText Typo="Typo.subtitle2" Class="mt-4">Transient hydraulic model</MudText>
     <MudGrid Style="margin-top:-0px;">
         <MudItem Style="width:250px;">
+            @* Only Off and Uncoupled are offered: the server rejects OneWay and TwoWay until their stages are implemented *@
             <MudSelect T="HydraulicCouplingMode" Label="Hydraulic coupling mode" Dense="true"
                        Value="Simulation.Config.HydraulicCouplingMode"
                        ValueChanged="mode => Simulation.Config.HydraulicCouplingMode = mode">
@@ -79,8 +80,10 @@
                 <MudSelectItem Value="HydraulicCouplingMode.Uncoupled">Uncoupled (hydraulics without exchange)</MudSelectItem>
             </MudSelect>
         </MudItem>
+        @* The options of the hydraulic model are shown only when it runs *@
         @if (Simulation.Config.HydraulicCouplingMode != HydraulicCouplingMode.Off)
         {
+            @* Constant viscosity of the Newtonian model, in the unit chosen for DynamicViscosityDrilling and stored in Pa·s; there is no rheology selection, as only the Newtonian model exists until stage 4 *@
             <MudItem Style="width:250px;">
                 <MudInputWithUnit VariantType="Variant.Text"
                                   QuantityLabel="Newtonian viscosity"
@@ -88,6 +91,7 @@
                                   SIValue="Simulation.Config.HydraulicViscosity"
                                   SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicViscosity = (double)val; }" />
             </MudItem>
+            @* Time for the pump rate and the back pressure to move to each new set point, stored in s (0: at once) *@
             <MudItem Style="width:250px;">
                 <MudInputWithUnit VariantType="Variant.Text"
                                   QuantityLabel="Pump ramp time"
@@ -95,6 +99,7 @@
                                   SIValue="Simulation.Config.HydraulicPumpRampTime"
                                   SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicPumpRampTime = (double)val; }" />
             </MudItem>
+            @* C_d of the orifice law of the bit nozzles, in (0, 1]; the server replaces other values by 0.95 *@
             <MudItem Style="width:250px;">
                 <MudInputWithUnit VariantType="Variant.Text"
                                   QuantityLabel="Bit nozzle discharge coefficient"
@@ -102,6 +107,7 @@
                                   SIValue="Simulation.Config.BitNozzleDischargeCoefficient"
                                   SIValueNullableChanged="val => { if (val != null) Simulation.Config.BitNozzleDischargeCoefficient = (double)val; }" />
             </MudItem>
+            @* Largest spacing of the hydraulic grid, stored in m; 0 lets the CFL condition at the outer time step set it, a smaller value refines the grid and adds sub-steps *@
             <MudItem Style="width:250px;">
                 <MudInputWithUnit VariantType="Variant.Text"
                                   QuantityLabel="Largest hydraulic grid length (0: from the time step)"

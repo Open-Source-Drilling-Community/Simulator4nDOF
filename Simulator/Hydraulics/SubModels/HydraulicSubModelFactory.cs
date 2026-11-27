@@ -19,23 +19,36 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         public static HydraulicSubModels Create(Configuration configuration)
         {
             ArgumentNullException.ThrowIfNull(configuration);
+            // Coefficients of the polynomial PVT law ρ(p, T) (eq. 16): the fluid's own PVT parameters, or the
+            // mixture of its brine and base oil; the default coefficients when the description is incomplete
             PolynomialPvtCoefficients coefficients = DrillingFluidPvt.ResolveCoefficients(configuration.DrillingFluidDescription) ?? PolynomialPvtCoefficients.Default;
+            // Rheology and wall friction are selected together, since a friction law is written for a rheology.
+            // Only the Newtonian pair exists before stage 4.
             (IRheologyProvider rheology, IWallFrictionModel friction) = configuration.HydraulicRheologyModel switch
             {
+                // Constant viscosity μ = HydraulicViscosity [Pa·s] at every pressure and temperature, with the
+                // Newtonian law (laminar, transition and Colebrook–White turbulent) for pipes and annuli
                 HydraulicRheologyModel.Newtonian => (
                     (IRheologyProvider)new ConstantRheologyProvider(new NewtonianRheology(configuration.HydraulicViscosity)),
                     (IWallFrictionModel)new NewtonianWallFriction()),
+                // Bingham, power law, Herschel–Bulkley, Quemada and Robertson–Stiff belong to stage 4: rejected
                 _ => throw new NotImplementedException(
                     $"The {configuration.HydraulicRheologyModel} rheology belongs to stage 4 of the hydraulic integration plan (non-Newtonian wall friction), which is not implemented yet. Select the Newtonian model.")
             };
             return new HydraulicSubModels
             {
+                // Liquid density from the polynomial law
                 LiquidPvt = new PolynomialPvt(coefficients),
+                // Sound speed of the liquid from the same law, c = (∂ρ/∂p)_T^−½, with rigid walls
                 SoundSpeed = new PvtSoundSpeed(),
                 Rheology = rheology,
+                // The Newtonian law handles both cross-sections, so it serves the pipes and the annuli
                 PipeFriction = friction,
                 AnnulusFriction = friction,
+                // Formation temperature at the true vertical depth (frozen geothermal field); without geothermal
+                // data, a linear field from the fluid temperature at the surface with the default gradient
                 Thermal = FrozenGeothermalTemperature.FromGeothermalProperties(configuration.GeothermalProperties, configuration.FluidTemperature)
+                // VapourPressure keeps its default, HydraulicConventions.DefaultVapourPressure (2.3 kPa)
             };
         }
     }

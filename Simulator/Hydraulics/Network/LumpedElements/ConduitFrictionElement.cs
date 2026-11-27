@@ -16,6 +16,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
     /// </remarks>
     public sealed class ConduitFrictionElement : ResistanceElement
     {
+        // Wall-friction law and rheology provider, the same as those of the conduits with this cross-section
         private readonly IWallFrictionModel friction;
         private readonly IRheologyProvider rheology;
 
@@ -32,6 +33,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         {
             if (!(length > 0.0) || double.IsInfinity(length))
                 throw new ArgumentOutOfRangeException(nameof(length), "The length must be positive and finite.");
+            // Cross-section on a path of length L. The path only provides the length: its depth profile (z = 0
+            // everywhere) never enters the friction, and the link adds the hydrostatic head of the element
             Geometry = new ConduitGeometry(new FlowPath(length, _ => 0.0), crossSection, outerDiameter, innerDiameter, roughness, distributedLossCoefficient);
             this.friction = friction ?? throw new ArgumentNullException(nameof(friction));
             this.rheology = rheology ?? throw new ArgumentNullException(nameof(rheology));
@@ -43,6 +46,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <summary>L [m].</summary>
         public double Length => Geometry.Length;
 
+        // The fluid volume of the passage, A·L [m³], which the network gives as storage to its end nodes
         /// <inheritdoc/>
         public override double StorageVolume => Geometry.Area * Geometry.Length;
 
@@ -51,14 +55,21 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         {
             if (!(context.Density > 0.0))
                 throw new ArgumentOutOfRangeException(nameof(context), "The density must be positive.");
+            // Rheology at the mean of the two end pressures and at the temperature of the fluid in the element
             IRheologyModel local = rheology.At(0.5 * (context.Pressure1 + context.Pressure2), context.Temperature);
             double loss = Loss(massRate, context.Density, local);
             // Central difference, as for the semi-implicit friction of the conduits
+            // The step is 10⁻⁶ of |ṁ| plus 10⁻⁶ of the mass rate at 1 mm/s (ρ·A·10⁻³ kg/s), so that it stays
+            // non-zero at zero flow
             double delta = 1e-6 * (Math.Abs(massRate) + context.Density * Geometry.Area * 1e-3);
             double derivative = (Loss(massRate + delta, context.Density, local) - Loss(massRate - delta, context.Density, local)) / (2.0 * delta);
             return new ResistanceLoss(loss, derivative);
         }
 
+        /// <summary>
+        /// R(ṁ) = L·F_w(u) [Pa] at the mean velocity u = ṁ/(ρA), with F_w [N/m³] the friction force per unit
+        /// volume of <see cref="ConduitFriction.Force"/> (wall shear stresses plus distributed minor losses).
+        /// </summary>
         private double Loss(double massRate, double density, IRheologyModel local) =>
             Geometry.Length * ConduitFriction.Force(friction, Geometry, massRate / (density * Geometry.Area), density, local);
     }

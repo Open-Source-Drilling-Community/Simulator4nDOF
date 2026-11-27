@@ -30,9 +30,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// </remarks>
     public sealed class HydraulicNode
     {
+        // Fixed-point iteration on the end densities: at most this many passes, stopped when the pressure moves
+        // by less than this fraction of itself
         private const int MaximumDensityIterations = 8;
         private const double DensityIterationTolerance = 1e-14;
 
+        // Branch ends and lumped elements attached to the node, and the external rate of the new level
         private readonly List<(ConduitBranch Branch, FlowPathEnd End)> ends = new();
         private readonly List<HydraulicLink> links = new();
         private double nextExternalMassRate;
@@ -54,6 +57,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="storageVolume">Lumped storage volume V ≥ 0 [m³], for example a short dead end.</param>
         public HydraulicNode(string name, IHydraulicBoundaryCondition? boundaryCondition = null, double storageVolume = 0.0)
         {
+            // A name is compulsory; a storage volume, when given, must be a finite non-negative volume
             Name = name ?? throw new ArgumentNullException(nameof(name));
             if (!(storageVolume >= 0.0) || double.IsInfinity(storageVolume))
                 throw new ArgumentOutOfRangeException(nameof(storageVolume), "The storage volume must be non-negative and finite.");
@@ -84,6 +88,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public HydraulicNode Connect(ConduitBranch branch, FlowPathEnd end)
         {
             ArgumentNullException.ThrowIfNull(branch);
+            // The same end of the same branch cannot be attached twice
             foreach (var (attached, attachedEnd) in ends)
             {
                 if (ReferenceEquals(attached, branch) && attachedEnd == end)
@@ -106,6 +111,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <returns>This node, for chaining.</returns>
         public HydraulicNode WithFluid(ILiquidPvtModel pvt, double temperature, double verticalDepth)
         {
+            // Without a branch end, the node needs its own PVT law, temperature and depth to know its density
             ownPvt = pvt ?? throw new ArgumentNullException(nameof(pvt));
             if (!(temperature > 0.0) || double.IsInfinity(temperature))
                 throw new ArgumentOutOfRangeException(nameof(temperature), "The temperature must be a positive absolute temperature.");
@@ -125,10 +131,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Sets the pressure of the current level of a node without branch ends [Pa].</summary>
         public void InitializePressure(double pressure)
         {
+            // Only meaningful for a node whose pressure is not that of a branch end
             if (!HoldsOwnPressure)
                 throw new InvalidOperationException($"Node '{Name}' takes its pressure from its branch ends.");
             if (!(pressure > 0.0) || double.IsInfinity(pressure))
                 throw new ArgumentOutOfRangeException(nameof(pressure), "The pressure must be a positive absolute pressure.");
+            // Current and new level start equal
             ownPressure = pressure;
             nextOwnPressure = pressure;
         }
@@ -178,9 +186,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double inflow = 0.0;
             foreach (var (branch, end) in ends)
             {
+                // Velocity that the characteristic reaching this end gives at the trial pressure
                 (double constant, double admittance) = branch.EndCharacteristic(end);
                 double velocity = end == FlowPathEnd.Outlet ? constant - trialPressure * admittance : constant + trialPressure * admittance;
+                // Mass rate ρ·A·u at the end, with the density at the trial pressure
                 double massRate = branch.EndDensity(end, trialPressure) * branch.Area * velocity;
+                // Flow towards +s enters the node at an outlet and leaves it at an inlet
                 inflow += end == FlowPathEnd.Outlet ? massRate : -massRate;
             }
             return inflow;
@@ -192,9 +203,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         internal (double Volume, double Rate) CavityCandidate(double inflow, double externalMassRate, double oldDensity, double timeStep)
         {
+            // At the vapour pressure: mass balance of the node, inflow + ṁ_ext = storage rate + ρ·dV/dt, solved for
+            // the growth rate of the cavity volume
             double vapour = VapourPressure;
             double storageRate = Storage(vapour, oldDensity, timeStep).Rate;
             double rate = (storageRate - externalMassRate - inflow) / DensityAt(vapour);
+            // Volume of the new level, trapezoidal in time with the rate of the current level
             return (CavityVolume + 0.5 * timeStep * (rate + cavityRate), rate);
         }
 
@@ -226,8 +240,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             get
             {
                 double inflow = 0.0;
+                // Branch ends: an outlet delivers its mass rate into the node, an inlet draws it out
                 foreach (var (branch, end) in ends)
                     inflow += end == FlowPathEnd.Outlet ? branch.OutletMassRate : -branch.InletMassRate;
+                // Links: the rate counts from node 1 to node 2, so it enters node 2 and leaves node 1
                 foreach (HydraulicLink link in links)
                     inflow += ReferenceEquals(link.Node2, this) ? link.MassRate : -link.MassRate;
                 return inflow;
@@ -237,11 +253,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Sets the storage including the links, and the external rate of the current level.</summary>
         internal void Synchronize(double time)
         {
+            // Storage: the node's own volume plus half the fluid volume of each lumped element attached to it
             EffectiveStorageVolume = StorageVolume;
             foreach (HydraulicLink link in links)
                 EffectiveStorageVolume += 0.5 * link.Element.StorageVolume;
+            // External rate of the current level: the prescribed rate of a mass-rate node; otherwise the rate that
+            // balances the flows of the network at the node (what a pressure node exchanges with the outside)
             ExternalMassRate = BoundaryCondition is { Kind: HydraulicBoundaryKind.MassRate } ? BoundaryCondition.Evaluate(time) : -InflowFromNetwork;
             nextExternalMassRate = ExternalMassRate;
+            // A new state starts its counters and has no cavity
             CumulativeExternalMass = 0.0;
             CavityVolume = 0.0;
             cavityRate = 0.0;
@@ -252,8 +272,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Storage terms at a trial pressure: mass change rate V·(ρ(p) − ρ_old)/Δt and its derivative.</summary>
         internal (double Rate, double Derivative) Storage(double trialPressure, double oldDensity, double timeStep)
         {
+            // No storage, no term
             if (!(EffectiveStorageVolume > 0.0))
                 return (0.0, 0.0);
+            // Density at the trial pressure and its pressure derivative, from the first branch end, or from the
+            // node's own fluid when no branch end is attached
             double density, densityPressureDerivative;
             if (ends.Count > 0)
             {
@@ -267,6 +290,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 density = state.Density;
                 densityPressureDerivative = state.DensityPressureDerivative;
             }
+            // Rate at which the stored mass changes over the step, V·(ρ(p) − ρ_old)/Δt, and its derivative
+            // with respect to the node pressure, V·(∂ρ/∂p)/Δt (the "S" of the node formula)
             return (EffectiveStorageVolume * (density - oldDensity) / timeStep, EffectiveStorageVolume * densityPressureDerivative / timeStep);
         }
 
@@ -275,10 +300,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         internal void Commit(double timeStep)
         {
+            // External mass over the step, trapezoidal in time; then the new level becomes the current one
             CumulativeExternalMass += 0.5 * timeStep * (ExternalMassRate + nextExternalMassRate);
             ExternalMassRate = nextExternalMassRate;
             CavityVolume = nextCavityVolume;
             cavityRate = nextCavityRate;
+            // A node without branch ends keeps its pressure itself
             if (HoldsOwnPressure)
                 ownPressure = nextOwnPressure;
         }
@@ -288,12 +315,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="timeStep">Δt [s], for the storage term.</param>
         internal void Solve(double time, double timeStep)
         {
+            // Density of the current level, the reference of the storage term
             double oldDensity = Density;
             if (HasPrescribedPressure)
             {
+                // Pressure node: the pressure is given
                 double prescribed = BoundaryCondition!.Evaluate(time);
                 if (!(prescribed > 0.0) || double.IsInfinity(prescribed))
                     throw new InvalidOperationException($"Node '{Name}': the prescribed pressure {prescribed} Pa at t = {time} s is not a positive absolute pressure.");
+                // Each branch end takes its velocity from its own characteristic at that pressure; sum the mass
+                // rates that enter the node from the branches
                 double inflow = 0.0;
                 foreach (var (branch, end) in ends)
                 {
@@ -301,10 +332,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     double massRate = branch.EndDensity(end, prescribed) * branch.Area * velocity;
                     inflow += end == FlowPathEnd.Outlet ? massRate : -massRate;
                 }
+                // What the node exchanges with the outside: whatever the storage takes, minus what the branches bring
                 nextExternalMassRate = Storage(prescribed, oldDensity, timeStep).Rate - inflow;
                 return;
             }
 
+            // Mass-rate node (or junction or closed end, with zero rate): the external rate is given
             double externalMassRate = BoundaryCondition?.Evaluate(time) ?? 0.0;
             if (!double.IsFinite(externalMassRate))
                 throw new InvalidOperationException($"Node '{Name}': the prescribed mass rate at t = {time} s is not finite.");
@@ -318,8 +351,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             bool hasStorage = EffectiveStorageVolume > 0.0;
             double nodePressure = double.NaN;
             double trialPressure = Pressure;
+            // Fixed-point iteration: solve the node formula with the end densities frozen, recompute the densities
+            // at the new pressure, repeat until the pressure no longer moves
             for (int iteration = 0; iteration < MaximumDensityIterations; iteration++)
             {
+                // Node formula p_n = (Σ_out w·C⁺ − Σ_in w·C⁻ + ṁ_ext) / Σ w·Y, w = ρ_end·A: assemble numerator
+                // and denominator over the branch ends
                 double numerator = externalMassRate;
                 double denominator = 0.0;
                 for (int k = 0; k < ends.Count; k++)
@@ -332,6 +369,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 }
                 if (hasStorage)
                 {
+                    // Storage, linearised at the trial pressure: rate(p) ≈ rate(p_trial) + S·(p − p_trial), which
+                    // adds S·p_trial − rate to the numerator and S to the denominator
                     (double rate, double derivative) = Storage(trialPressure, oldDensity, timeStep);
                     numerator += derivative * trialPressure - rate;
                     denominator += derivative;
@@ -342,8 +381,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     throw new InvalidOperationException($"Node '{Name}': the pressure is not finite at t = {time} s.");
                 if (nodePressure < VapourPressure)
                     break;   // the liquid solution is invalid: a cavity forms (below)
+                // Converged when the pressure changed by less than the tolerance since the previous pass
                 if (Math.Abs(nodePressure - previous) <= DensityIterationTolerance * nodePressure)
                     break;
+                // Densities at the branch ends at the new pressure, for the next pass
                 for (int k = 0; k < ends.Count; k++)
                     endDensity[k] = ends[k].Branch.EndDensity(ends[k].End, nodePressure);
                 trialPressure = nodePressure;
@@ -355,19 +396,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             nextCavityRate = 0.0;
             if (CavityVolume > 0.0 || nodePressure < vapour)
             {
+                // Cavity volume of the new level from the flows the branch ends carry at the vapour pressure
                 (double volume, double rate) = CavityCandidate(BranchInflowAt(vapour), externalMassRate, oldDensity, timeStep);
                 if (volume > 0.0)
                 {
+                    // The cavity persists: the node stays at the vapour pressure and the ends take their
+                    // velocities from their characteristics there
                     nextCavityVolume = volume;
                     nextCavityRate = rate;
                     foreach (var (branch, end) in ends)
                         branch.SetEndPressure(end, vapour);
                     return;
                 }
+                // Refilled within the step: the cavity collapses and the liquid solution applies, floored at p_v
                 nodePressure = Math.Max(nodePressure, vapour);
             }
             if (!(nodePressure > 0.0))
                 throw new InvalidOperationException($"Node '{Name}': the pressure {nodePressure} Pa at t = {time} s is not a positive absolute pressure.");
+            // Liquid node: every end takes the node pressure, and its velocity from its own characteristic
             foreach (var (branch, end) in ends)
                 branch.SetEndPressure(end, nodePressure);
         }
