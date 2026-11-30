@@ -78,8 +78,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.NumericalIntegrationMethods
         {
             //Calculate the top of string position based on the calculated speed        
             state.TopDrive.RelativeAxialPosition = state.TopDrive.RelativeAxialPosition + state.TopDrive.AxialVelocity * timeStep;     
-            state.TopDrive.AngularDisplacement = state.TopDrive.AngularDisplacement + state.TopDrive.AngularVelocity * timeStep;     
-            return !double.IsNaN(state.TopDrive.RelativeAxialPosition);
+            state.TopDrive.AngularDisplacement = state.TopDrive.AngularDisplacement + state.TopDrive.AngularVelocity * timeStep;
+            // The top drive is a dynamic rotational DoF: its acceleration comes from the motor torque and the coupling to the string
+            state.TopDrive.AngularVelocity = state.TopDrive.AngularVelocity + state.TopDrive.AngularAcceleration * timeStep;
+            return !double.IsNaN(state.TopDrive.RelativeAxialPosition) && !double.IsNaN(state.TopDrive.AngularVelocity);
         }
 
         public void AddNewLumpedElement(int lateralNodesAdded, double addedLength)
