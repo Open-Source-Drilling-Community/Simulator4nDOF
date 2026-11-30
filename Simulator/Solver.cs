@@ -185,13 +185,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 // Assuming the top drive is represented by the first element in the state vector for angular velocities
                 //state.TopDrive.AngularVelocity = state.AngularVelocity[0]; 
                 // Calculate lateral accelerations                    
-                output.SimulationHealthy = solverODE.IntegrationStep(state, drillStringModel, in parameters);
+                bool stringHealth = solverODE.IntegrationStep(state, drillStringModel, in parameters);
                 bool sleeveHealth = solverODE.IntegrationSleeve(state, drillStringModel, in parameters);
                 bool topDriveHealth = solverODE.IntegrationSurfacePosition(state, drillStringModel, in parameters);
-                
+                // A divergence of any part is reported to the caller, which stops the simulation on it
+                output.SimulationHealthy = stringHealth && sleeveHealth && topDriveHealth;
+
                 //Abort simulation in case of divergence
-                if (!output.SimulationHealthy || !sleeveHealth || !topDriveHealth)
-                {                    
+                if (!output.SimulationHealthy)
+                {
                     return;
                 }
                 // Mud motor
@@ -216,9 +218,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 return;
             state.AddNewLumpedElement(lateralElementsAdded, addedLength);
             solverODE.AddNewLumpedElement(lateralElementsAdded, addedLength);
-            // The reference positions of the nodes moved down by the new element length
+            // The reference positions of the old nodes moved down by the new element length. The new top node takes
+            // the reference of the old top node, so the top-of-string reference is unchanged: the shift of
+            // TopDrive.RelativeAxialPosition in State.AddNewLumpedElement already moves the top drive onto it.
             parameters.Input.InitialBitDepth += addedLength;
-            parameters.Input.InitialTopOfStringPosition += addedLength;
 
             parameters.Trajectory.UpdateTrajectory(parameters.Drillstring);
             parameters.Flow.UpdateBuoyancy(parameters.Trajectory, parameters.Drillstring, parameters.UseBuoyancyFactor);
