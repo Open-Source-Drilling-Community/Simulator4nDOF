@@ -35,8 +35,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         // C_d in the orifice law ṁ = C_d·A·√(2ρ·Δp) of the nozzles, A being the total flow area of the bit
         // (0.75 in² when the drill string does not give it); in (0, 1], otherwise the service uses 0.95.
         public double BitNozzleDischargeCoefficient { get; set; } = 0.95;    // [-] discharge coefficient of the bit nozzles
-        // The other models are placeholders for now: a simulation that selects one fails when it starts.
-        public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian; // only Newtonian until stage 4
+        // Bingham, PowerLaw and HerschelBulkley are fitted to the rheometer flow curves of the drilling fluid; Quemada and
+        // RobertsonStiff are not fitted yet, and a simulation that selects one fails when it starts.
+        public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity { get; set; } = 0.02;               // [Pa.s] viscosity of the Newtonian model
     }
 }

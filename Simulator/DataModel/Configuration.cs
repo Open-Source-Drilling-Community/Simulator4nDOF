@@ -95,7 +95,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public double HydraulicPumpRampTime = 5;                     // [s] time for the pump rate to move between set points
         // C_d of the orifice law of the bit nozzles, ṁ = C_d·A·√(2ρ·Δp) with A the total flow area.
         public double BitNozzleDischargeCoefficient = 0.95;          // [-]
-        // Only Newtonian until stage 4: the other models are placeholders, rejected when the hydraulic model is built.
+        // Newtonian with HydraulicViscosity; Bingham, PowerLaw and HerschelBulkley fitted to DrillingFluidDescription.FlowCurve;
+        // Quemada and RobertsonStiff are rejected when the hydraulic model is built (not fitted yet).
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model

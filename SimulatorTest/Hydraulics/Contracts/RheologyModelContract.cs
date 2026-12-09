@@ -104,4 +104,39 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
     {
         protected override IRheologyProvider CreateProvider() => new ConstantRheologyProvider(new NewtonianRheology(0.02));
     }
+
+    public class BinghamRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => new BinghamRheology(8.0, 0.025);
+    }
+
+    public class PowerLawRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => new PowerLawRheology(0.5, 0.55);
+    }
+
+    public class HerschelBulkleyRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => new HerschelBulkleyRheology(5.0, 0.3, 0.65);
+    }
+
+    public class QuemadaRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => new QuemadaRheology(0.01, 20.0, 0.8, 0.2);
+    }
+
+    public class RobertsonStiffRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => new RobertsonStiffRheology(0.4, 0.55, 30.0);
+    }
+
+    public class FitInterpolatedRheologyContract : RheologyModelContract
+    {
+        protected override IRheologyModel CreateModel() => NonNewtonianFrictionTests.MudFits().At(2e7, 330.0);
+    }
+
+    public class RheologyProviderFromFitsContract : RheologyProviderContract
+    {
+        protected override IRheologyProvider CreateProvider() => NonNewtonianFrictionTests.MudFits();
+    }
 }

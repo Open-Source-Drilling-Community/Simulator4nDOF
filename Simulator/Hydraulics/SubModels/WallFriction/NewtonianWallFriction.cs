@@ -20,8 +20,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// </list>
     /// Re = ρ·|u − V̄|·D_h/μ, with V̄ the perimeter-weighted mean wall velocity (the pipe-wall velocity for a
     /// pipe) and D_h = D_o − D_i. The viscosity is the apparent viscosity of the rheology at the laminar
-    /// wall shear rate 8·|u − V̄|/D_h, which is exact for a Newtonian rheology. Non-Newtonian laws get their
-    /// own friction models in stage 4.
+    /// wall shear rate 8·|u − V̄|/D_h, which is exact for a Newtonian rheology. Non-Newtonian laws use
+    /// <see cref="GeneralizedNewtonianWallFriction"/>.
     /// </remarks>
     public sealed class NewtonianWallFriction : IWallFrictionModel
     {

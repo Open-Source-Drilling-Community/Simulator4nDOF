@@ -116,11 +116,41 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void NonNewtonianRheologyIsRejectedUntilStageFour()
+        public void NonNewtonianRheologyNeedsFlowCurves()
         {
+            // The fixture's fluid description has no rheometer flow curves to fit
             Configuration configuration = HydraulicFixtures.Configuration(HydraulicCouplingMode.Uncoupled);
             configuration.HydraulicRheologyModel = HydraulicRheologyModel.HerschelBulkley;
-            Assert.Throws<NotImplementedException>(() => HydraulicSubModelFactory.Create(configuration));
+            Assert.Throws<InvalidOperationException>(() => HydraulicSubModelFactory.Create(configuration));
+        }
+
+        [Test]
+        public void HerschelBulkleyMudCirculatesWithAHigherPumpPressureThanTheNewtonianFluid()
+        {
+            static SetPoints Schedule(int step) => SetPoints(step < 10 ? 0.0 : 0.02);
+            var newtonian = Run(HydraulicCouplingMode.Uncoupled, 60, Schedule);
+            var mud = Run(HydraulicCouplingMode.Uncoupled, 60, Schedule, configure: configuration =>
+            {
+                configuration.HydraulicRheologyModel = HydraulicRheologyModel.HerschelBulkley;
+                configuration.DrillingFluidDescription.FlowCurve = NonNewtonianFrictionTests.MudFlowCurve();
+            });
+            HydraulicModel a = newtonian.Solver.Hydraulics!, b = mud.Solver.Hydraulics!;
+            TestContext.Out.WriteLine($"SPP Newtonian {a.TopOfStringPressure / 1e5:F3} bar, Herschel–Bulkley {b.TopOfStringPressure / 1e5:F3} bar");
+            Assert.Multiple(() =>
+            {
+                Assert.That(b.FailureMessage, Is.Null);
+                Assert.That(double.IsFinite(b.TopOfStringPressure) && double.IsFinite(b.BottomholePressure), Is.True);
+                Assert.That(b.FlowRateIn, Is.EqualTo(a.FlowRateIn).Within(1e-12), "same pump schedule");
+                // τ_y of 4 to 7.5 Pa with K of 0.25 to 0.5 Pa·sⁿ lose more than the default 0.02 Pa·s
+                Assert.That(b.TopOfStringPressure, Is.GreaterThan(a.TopOfStringPressure));
+            });
+            // Stopping the pumps brings the mud back towards rest without a failure of the hydraulics
+            var stopped = Run(HydraulicCouplingMode.Uncoupled, 150, step => SetPoints(step < 10 || step >= 70 ? 0.0 : 0.02), configure: configuration =>
+            {
+                configuration.HydraulicRheologyModel = HydraulicRheologyModel.HerschelBulkley;
+                configuration.DrillingFluidDescription.FlowCurve = NonNewtonianFrictionTests.MudFlowCurve();
+            });
+            Assert.That(stopped.Solver.Hydraulics!.FailureMessage, Is.Null);
         }
 
         [Test]

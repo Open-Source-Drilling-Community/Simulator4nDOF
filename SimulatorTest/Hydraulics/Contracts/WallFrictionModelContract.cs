@@ -111,4 +111,35 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
     {
         protected override IWallFrictionModel CreateModel() => new NewtonianWallFriction();
     }
+
+    /// <summary><see cref="GeneralizedNewtonianWallFriction"/> with each rheology it accepts.</summary>
+    [TestFixture("Newtonian")]
+    [TestFixture("Bingham")]
+    [TestFixture("PowerLaw")]
+    [TestFixture("HerschelBulkley")]
+    [TestFixture("Quemada")]
+    [TestFixture("RobertsonStiff")]
+    [TestFixture("Fits")]
+    public class GeneralizedNewtonianWallFrictionContract : WallFrictionModelContract
+    {
+        private readonly IRheologyModel rheology;
+
+        public GeneralizedNewtonianWallFrictionContract(string rheologyName)
+        {
+            rheology = rheologyName switch
+            {
+                "Newtonian" => new NewtonianRheology(0.02),
+                "Bingham" => new BinghamRheology(8.0, 0.025),
+                "PowerLaw" => new PowerLawRheology(0.5, 0.55),
+                "HerschelBulkley" => new HerschelBulkleyRheology(5.0, 0.3, 0.65),
+                "Quemada" => new QuemadaRheology(0.01, 20.0, 0.8, 0.2),
+                "RobertsonStiff" => new RobertsonStiffRheology(0.4, 0.55, 30.0),
+                _ => NonNewtonianFrictionTests.MudFits().At(2e7, 330.0)
+            };
+        }
+
+        protected override IRheologyModel Rheology => rheology;
+
+        protected override IWallFrictionModel CreateModel() => new GeneralizedNewtonianWallFriction();
+    }
 }

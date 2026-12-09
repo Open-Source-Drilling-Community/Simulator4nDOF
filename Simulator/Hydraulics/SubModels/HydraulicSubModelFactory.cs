@@ -15,7 +15,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
     public static class HydraulicSubModelFactory
     {
         /// <summary>Closure laws for a simulation.</summary>
-        /// <exception cref="NotImplementedException">A non-Newtonian rheology is selected (stage 4).</exception>
+        /// <exception cref="NotImplementedException">Quemada or Robertson–Stiff is selected: their fits are not available yet.</exception>
+        /// <exception cref="InvalidOperationException">A non-Newtonian rheology is selected and the fluid description has no usable flow curve.</exception>
         public static HydraulicSubModels Create(Configuration configuration)
         {
             ArgumentNullException.ThrowIfNull(configuration);
@@ -23,7 +24,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
             // mixture of its brine and base oil; the default coefficients when the description is incomplete
             PolynomialPvtCoefficients coefficients = DrillingFluidPvt.ResolveCoefficients(configuration.DrillingFluidDescription) ?? PolynomialPvtCoefficients.Default;
             // Rheology and wall friction are selected together, since a friction law is written for a rheology.
-            // Only the Newtonian pair exists before stage 4.
             (IRheologyProvider rheology, IWallFrictionModel friction) = configuration.HydraulicRheologyModel switch
             {
                 // Constant viscosity μ = HydraulicViscosity [Pa·s] at every pressure and temperature, with the
@@ -31,9 +31,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 HydraulicRheologyModel.Newtonian => (
                     (IRheologyProvider)new ConstantRheologyProvider(new NewtonianRheology(configuration.HydraulicViscosity)),
                     (IWallFrictionModel)new NewtonianWallFriction()),
-                // Bingham, power law, Herschel–Bulkley, Quemada and Robertson–Stiff belong to stage 4: rejected
-                _ => throw new NotImplementedException(
-                    $"The {configuration.HydraulicRheologyModel} rheology belongs to stage 4 of the hydraulic integration plan (non-Newtonian wall friction), which is not implemented yet. Select the Newtonian model.")
+                // Bingham, power law and Herschel–Bulkley: one least-squares fit per rheometer flow curve of the fluid
+                // description, the friction interpolated between the fits at the local (p, T). Quemada and
+                // Robertson–Stiff need level B fits (after release 1.0 of the rheology package) and are rejected there
+                _ => (
+                    (IRheologyProvider)RheologyProviderFromFits.FromFlowCurve(configuration.DrillingFluidDescription?.FlowCurve, configuration.HydraulicRheologyModel),
+                    (IWallFrictionModel)new GeneralizedNewtonianWallFriction())
             };
             return new HydraulicSubModels
             {

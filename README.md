@@ -22,6 +22,8 @@ What it models:
 - The geometry comes from the raw drill-string parts, the casing and hole sizes and the trajectory, at the initial position of the string. Tool joints are distributed minor losses. Components too short to resolve are lumped: tools by their pressure-loss constants when given, otherwise by geometric friction.
 - One liquid, with the polynomial PVT law of the drilling fluid and the geothermal temperature profile.
 - Newtonian wall friction (`Config.HydraulicViscosity`): laminar, Colebrook–White, and a blend between them.
+- Non-Newtonian wall friction from the `OSDC.DotnetLibraries.Drilling.Rheology` package (`Config.HydraulicRheologyModel` = `Bingham`, `PowerLaw` or `HerschelBulkley`). Each rheometer flow curve of `DrillingFluidDescription.FlowCurve` gets a least-squares fit, at its own pressure and temperature. The friction is computed with the neighbouring fits at the same velocity and interpolated linearly in temperature, then in pressure. Outside the measured range the end values are held. The friction uses Rabinowitsch–Mooney laminar flow (narrow slot for annuli), Metzner–Reed Reynolds numbers, Guillot transition limits and Dodge–Metzner turbulent friction. A simulation that selects one of these models without flow curves is rejected. `Quemada` and `RobertsonStiff` are also rejected, because the package cannot fit them yet.
+- The solver core does not yet hold a yield-stress fluid at rest. Until it does, the non-Newtonian friction is regularised below 1 cm/s: the stress rises linearly from zero at rest. A column loaded below its yield gradient 4τ_y/D_h therefore creeps slowly instead of standing still.
 - Column separation at the vapour pressure (discrete vapour cavity model), for example when the mud free-falls after the pumps stop.
 
 The results are `Scalars.TopOfStringPressure` (the SPP until surface lines are modelled), `BottomholePressure` (annulus at the bit), `ECDAtBit`, `FlowRateIn`, `FlowRateOut`, `BitPressureDrop` and `PitVolumeChange`. The profiles are `StringPressure`, `AnnulusPressure`, `AnnulusECD`, velocities and densities at the depths of `Profiles.Depth`. Pressures are absolute; the web app shows them as gauge pressures in its Hydraulics tab.
@@ -33,7 +35,7 @@ The code is in `Simulator/Hydraulics`:
 - `SubModels`: the closure laws behind interfaces (PVT, sound speed, rheology, wall friction, temperature).
 - `HydraulicModel.cs`: the facade used by `Solver`.
 
-The tests are in `SimulatorTest/Hydraulics`. Non-Newtonian rheology and its wall friction (stage 4 of the integration plan) are placeholders: selecting another model than `Newtonian` is rejected.
+The tests are in `SimulatorTest/Hydraulics`. The package version is set in `Simulator/Simulator.csproj`.
 
 # Solution architecture
 
