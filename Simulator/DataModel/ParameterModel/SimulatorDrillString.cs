@@ -434,7 +434,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea[mergedComponentArea.Count - 1] += sectionRepetitions * part.TotalLength * part.CrossSectionArea;
                             mergedComponentDensity[mergedComponentDensity.Count - 1] += sectionRepetitions * part.TotalLength * part.MaterialDensity;
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
-                            double outerArea = part.CrossSectionArea - innerArea;
+                            // Gross area of the outer diameter: steel area plus bore area
+                            double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea[mergedComponentInnerArea.Count - 1] += sectionRepetitions * part.TotalLength * innerArea;
                             mergedComponentOuterArea[mergedComponentOuterArea.Count - 1] += sectionRepetitions * part.TotalLength * outerArea;
                             mergedComponentInnerRadius[mergedComponentInnerRadius.Count - 1] += 0.5 * sectionRepetitions * part.TotalLength * part.InnerDiameter;
@@ -457,7 +458,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea.Add(sectionRepetitions * part.TotalLength * part.CrossSectionArea);
                             mergedComponentDensity.Add(sectionRepetitions * part.TotalLength * part.MaterialDensity);
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
-                            double outerArea = part.CrossSectionArea - innerArea;
+                            // Gross area of the outer diameter: steel area plus bore area
+                            double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea.Add(sectionRepetitions * part.TotalLength * innerArea);
                             mergedComponentOuterArea.Add(sectionRepetitions * part.TotalLength * outerArea);
                             mergedComponentInnerRadius.Add(0.5 * sectionRepetitions * part.TotalLength * part.InnerDiameter);
@@ -610,8 +612,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                         InactiveElementInnerRadius.Add( mergedComponentInnerRadius[i] );
                         InactiveElementInnerArea.Add( mergedComponentInnerArea[i] );
                         InactiveElementOuterArea.Add( mergedComponentOuterArea[i] );
-                        InactiveElementToolJointOuterArea.Add( Math.PI / 4.0 * (mergedComponentToolJointMaxOuterDiameter[i] * mergedComponentToolJointMaxOuterDiameter[i]
-                            - mergedComponentToolJointMinInnerDiameter[i] * mergedComponentToolJointMinInnerDiameter[i]) );
+                        // Gross area of the tool-joint outer diameter, as for the active elements
+                        InactiveElementToolJointOuterArea.Add( Math.PI / 4.0 * mergedComponentToolJointMaxOuterDiameter[i] * mergedComponentToolJointMaxOuterDiameter[i] );
                         InactiveElementToolJointInnerArea.Add( Math.PI / 4.0 * mergedComponentToolJointMinInnerDiameter[i] * mergedComponentToolJointMinInnerDiameter[i] );
                         double volume = mergedComponentArea[i] * mergedComponentLength[i] / (double) numberOfElementsInSection;
                         InactiveElementFluidAddedMass.Add( fluidDensity * volume );

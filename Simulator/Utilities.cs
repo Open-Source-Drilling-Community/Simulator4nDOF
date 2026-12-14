@@ -265,31 +265,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         }
         public static Vector<double> ComputeSecondDerivative(Vector<double> values, List<double> dx)
         {
-            // Adapted to non-uniform grids            
+            // Adapted to non-uniform grids: dx[i] is the spacing between nodes i and i + 1
             int n = values.Count;
             Vector<double> secondDerivative = Vector<double>.Build.Dense(n);
-            double step1;
-            double step2;
-            double weight;
             for (int i = 1; i < n - 1; i++)
-            {   
-                step1 = dx[i - 1];
-                step2 = dx[i];
-                weight = step1 + step2;
-                secondDerivative[i] = (step2 * values[i + 1] - weight * values[i] + step1 * values[i - 1]) / (step2 * step1 * weight);                
-            }
-            //Use the second order forward
-            step1 = dx[0];
-            step2 = dx[1];
-            weight = step1 + step2;                
-            secondDerivative[0] = (step2 * values[2]  - weight * values[1] + step1 * values[0]) / (step2 * step1 * weight);
-            //Use the second order backward
-            step1 = dx[n - 3];
-            step2 = dx[n - 2];
-            weight = step1 + step2;        
-            secondDerivative[n - 1] = (step2 * values[n - 1] - weight * values[n - 2] + step1 * values[n - 3]) / (step2 * step1 * weight);          
-            return secondDerivative;        
+                secondDerivative[i] = SecondDifference(values[i - 1], values[i], values[i + 1], dx[i - 1], dx[i]);
+            // The end nodes take the three-point value of their neighbour, which is exact for a quadratic
+            secondDerivative[0] = SecondDifference(values[0], values[1], values[2], dx[0], dx[1]);
+            secondDerivative[n - 1] = SecondDifference(values[n - 3], values[n - 2], values[n - 1], dx[n - 3], dx[n - 2]);
+            return secondDerivative;
         }
+
+        /// <summary>
+        /// Second derivative through three points with spacings h₁ = x₁ − x₀ and h₂ = x₂ − x₁,
+        /// 2·(h₁·f₂ − (h₁ + h₂)·f₁ + h₂·f₀)/(h₁·h₂·(h₁ + h₂)), exact for a quadratic.
+        /// </summary>
+        private static double SecondDifference(double f0, double f1, double f2, double h1, double h2) =>
+            2.0 * (h1 * f2 - (h1 + h2) * f1 + h2 * f0) / (h1 * h2 * (h1 + h2));
 
         public static double[] ComputeSecondDerivative(double[] values, double dx)
         {
@@ -298,7 +290,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             for (int i = 1; i < n - 1; i++)
                 secondDerivative[i] = (values[i + 1] - 2 * values[i] + values[i - 1]) / (dx * dx);
             secondDerivative[0] = secondDerivative[1];
-            secondDerivative[n - 1] = (-values[n - 1] + values[n - 2]) / (dx * dx);
+            secondDerivative[n - 1] = secondDerivative[n - 2];
             return secondDerivative;
         }
 

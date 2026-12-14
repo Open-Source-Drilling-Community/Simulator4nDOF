@@ -195,7 +195,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.NumericalIntegrationMethods
     {
         double currentStep = initialX;
         currentIteration = 0;
-        double δx = ΔxRef;
+        // The first trial step stays within the interval: a step accepted past Δx would integrate further than asked
+        double δx = Math.Min(ΔxRef, Δx);
         δxAux = 0;
         while (δxAux < Δx && currentIteration < maxIteration)
         {
