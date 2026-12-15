@@ -36,6 +36,13 @@
                               SIValue="Simulation.Config.MinimumAxialElementLength"
                               SIValueNullableChanged="val => { if (val != null) Simulation.Config.MinimumAxialElementLength = (double)val; }" />
         </MudItem>
+        <MudItem xs="3">
+            <MudInputWithUnit VariantType="Variant.Text"
+                              QuantityLabel="Minimum element length"
+                              QuantityName="LengthStandard"
+                              SIValue="Simulation.Config.MinimumElementLength"
+                              SIValueNullableChanged="val => { if (val != null) Simulation.Config.MinimumElementLength = (double)val; }" />
+        </MudItem>
     </MudGrid>
     <MudGrid RowSpacing="0" Style="margin-top:-0px;">
         <MudItem Style="width:250px;">

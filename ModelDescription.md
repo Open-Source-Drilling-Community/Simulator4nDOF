@@ -53,9 +53,10 @@ It is a lumped-parameter model with four degrees of freedom per node, described 
 
 **Lateral elements** (`DataModel/ParameterModel/SimulatorDrillString.cs`).
 - Consecutive parts of components of the same type are merged into sections, with length-weighted properties.
+- A section shorter than `MinimumElementLength` (default 1 m; 0 disables it), such as the bit, is merged with its neighbour away from the bit (towards the bit for the top section). The merged section keeps the mass $\sum\rho AL$, the rotary inertia $\sum\rho JL$, the series compliances $L/(EA)=\sum L_k/(E_kA_k)$, $L/(GJ)=\sum L_k/(G_kJ_k)$ and $L/(EI)=\sum L_k/(E_kI_k)$, and the length-averaged areas. Its outer radius, used for the wall contact and the clearance, is the largest of the two, as is its tool-joint outer diameter. Without this, the bending stiffness, which grows as $1/L^3$ while the node mass grows as $L$, made the stable time step of a 0.35 m bit about $6\times10^{-5}$ s, below the inner step.
 - A section of length $L_s$ gets $n_s=\max\left(\lfloor L_s/\Delta L\rfloor,1\right)$ elements of length $L_s/n_s$, so the element lengths lie in $[\Delta L,2\Delta L)$.
 - $\Delta L$ is `Config.LengthBetweenLumpedElements`: 30 m by default in the service, 5 m in the simulator's own `Configuration`.
-- Each element $k$ has its length $L_k$, density $\rho_k$, moduli $E_k$ and $G_k$, steel area $A_k$, inner area $A_{in,k}=\pi d_i^2/4$, outer area $A_{o,k}=A_k+A_{in,k}=\pi d_o^2/4$, polar moment $J_k$, and second moment $I_k=\frac\pi4\left(R_o^4-R_i^4\right)$.
+- Each element $k$ has its length $L_k$, density $\rho_k$, moduli $E_k$ and $G_k$, steel area $A_k$, inner area $A_{in,k}=\pi d_i^2/4$, outer area $A_{o,k}=A_k+A_{in,k}=\pi d_o^2/4$, polar moment $J_k$, and second moment $I_k=\frac\pi4\left(R_o^4-R_i^4\right)$ (or its equivalent value after merging a short section).
 
 **Axial–torsional elements.**
 - Each groups $m$ consecutive lateral elements of a section (`LateralElementsPerAxialElement`, default 5).
@@ -320,6 +321,8 @@ $$
 
 So $\Delta t=10^{-4}$ s unless the first surface speed set point exceeds 200 rad/s.
 
+**Suggested time step** (`SimulationParameters.SuggestedInnerLoopTimeStep`). The explicit integrators are stable for $\omega_{max}\Delta t<2$. The bound $\omega^2\le 2\sum k/m$ at each node (Gershgorin), with the stiffnesses of the elements on either side and half their masses, over the lateral, axial and torsional systems, gives the suggestion $\Delta t_s=2/\omega_{max}$. It leaves out the fluid added mass and the tension and pressure stiffnesses. It does not change $\Delta t$: the service logs a warning when $\Delta t>\Delta t_s$.
+
 **Integrators** (`NumericalIntegrationMethods/`, chosen by `ContextualData.SolverType`):
 - **explicit Euler** (the default), for every degree of freedom:
 
@@ -358,7 +361,7 @@ The equations above are those of the code. Reading the code showed the following
 
 1. **Sign of the bit torque.** It was $+\Gamma_{bit}$. With that sign, a bit held by the stick condition (TOB equal to the elastic torque) received twice the elastic torque.
 2. **Bending stiffness.** It was $\pi^3EI/L$, in N·m. It is now $\pi^4EI/(2L^3)$, in N/m like the geometric term: the stiffness of the half-sine shape behind $\gamma=\pi^2/(2L)$ (commit `bdbd6ff` had $\pi^3EI/L^3$; changed to the half-sine value on main in `35f2939`).
-3. **Second moment of area.** The pre-stress loads and the bending-moment output used the polar moment $J=2I$ for $EI$.
+3. **Second moment of area.** The pre-stress loads and the bending-moment output used the polar moment $J=2I$ for $EI$. The FE model has used $EI$ too since main's `2ee399f`.
 4. **Static tension.**
    - The increments $\tfrac12(\sigma'_k+\sigma'_{k-1})$ were divided by the element length instead of multiplied, with reversed indices.
    - $\sigma'$ was computed from the previous buoyant weight, so it was zero until the first update (1 m of bit travel or a new element).
@@ -796,6 +799,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | Test class | What it checks |
 |---|---|
 | `DiscretizationTests` | Axial nodes coincide with lateral nodes; a linear field is reproduced at the lateral nodes; consistent loads preserve force and moment; short axial elements are merged up to the minimum length, keeping mass, inertia and stiffness; an added element keeps the node positions and is the next one above the string |
+| `ShortComponentMergingTests` | No lateral element is shorter than the minimum; the merged bit and stabiliser keep mass, inertia, series stiffnesses and volumes, and take the bit diameter for the contact; the suggested time step falls below the inner step with the 0.35 m bit and above it once merged; the merged string stays healthy for 3 s |
 | `SimulatorFlowTests` | The static profiles with given PVT parameters, and with brine and base-oil mixing, are unchanged |
 | `SimulatorTrajectoryTests` | Survey and trajectory inputs with the same stations agree; stations are sorted and a tie-in point is prepended; TVD and inclination at the nodes and at any MD |
 | `SimulatorWellboreTests` | The hole diameter at any MD, and at the nodes in agreement with the clearance |
