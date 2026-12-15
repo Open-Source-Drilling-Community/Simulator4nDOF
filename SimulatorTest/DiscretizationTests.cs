@@ -1,5 +1,7 @@
 using System.Runtime.CompilerServices;
+using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel;
+using NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
 {
@@ -161,6 +163,82 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
             Assert.That(density * polarInertia * length, Is.EqualTo(expectedInertia).Within(1e-9 * expectedInertia));
             Assert.That(drillString.AxialElementYoungModuli[0] * area / length, Is.EqualTo(1.0 / axialFlexibility).Within(1e-9 / axialFlexibility));
             Assert.That(drillString.AxialElementShearModuli[0] * polarInertia / length, Is.EqualTo(1.0 / torsionalFlexibility).Within(1e-9 / torsionalFlexibility));
+        }
+
+        /// <summary>MD of every lateral node: reference position plus the interpolated axial displacement.</summary>
+        private static double[] NodePositions(SimulatorDrillString drillString, State state) =>
+            Enumerable.Range(0, drillString.RelativeNodeDepth.Count)
+                .Select(k => drillString.RelativeNodeDepth[k] + drillString.InterpolateToLateral(state.ZDisplacement, k))
+                .ToArray();
+
+        [Test]
+        public void AddedElementKeepsTheNodePositions()
+        {
+            //  The mechanics adds an axial-torsional element at the top of a stretched string that moved down: the old
+            // nodes keep their position, the new element sits above the old top node, and the reference positions
+            // still increase by the element lengths from the top
+            var parameters = new SimulationParameters(HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off));
+            var state = new State(in parameters);
+            SimulatorDrillString drillString = parameters.Drillstring;
+            for (int j = 0; j < state.ZDisplacement.Count; j++)
+                state.ZDisplacement[j] = 2.0 + 1e-3 * j;
+            double[] before = NodePositions(drillString, state);
+
+            var (added, length) = parameters.AddNewElement();
+            state.AddNewLumpedElement(added, length);
+            double[] after = NodePositions(drillString, state);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(added, Is.GreaterThan(0));
+                Assert.That(after, Has.Length.EqualTo(before.Length + added));
+                for (int k = 0; k < drillString.ElementLength.Count; k++)
+                    Assert.That(drillString.RelativeNodeDepth[k + 1] - drillString.RelativeNodeDepth[k], Is.EqualTo(drillString.ElementLength[k]).Within(1e-9), $"element {k}");
+                Assert.That(after.Skip(added).ToArray(), Is.EqualTo(before).Within(1e-9), "old nodes");
+                Assert.That(after[0], Is.EqualTo(before[0] - length).Within(1e-9), "new top node");
+            });
+        }
+
+        [Test]
+        public void AddedElementIsTheNextOneAboveTheString()
+        {
+            //  The active string ends at the top of the jar, with heavy-weight drill pipe and then drill pipe above
+            // it. Activating one axial-torsional element gives the string built with its top one element higher:
+            // the same lateral elements, the heavy-weight drill pipe with its own bending stiffness, and the same
+            // reference positions moved down by the added length
+            double belowHeavyWeight = HydraulicFixtures.DrillString().DrillStringSectionList
+                .TakeWhile(section => section.Name != "Heavy-weight drill pipe")
+                .Sum(section => section.Count * section.SectionComponentList.Sum(component => component.Length));
+            Configuration configuration = HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off);
+            configuration.TopOfStringPosition = configuration.BitDepth - belowHeavyWeight + 1e-3;
+            var parameters = new SimulationParameters(configuration);
+            SimulatorDrillString activated = parameters.Drillstring;
+            double oldTop = activated.RelativeNodeDepth[0];
+            double jarSecondMoment = activated.ElementSecondMomentOfArea[0];
+            var (added, length) = parameters.AddNewElement();
+
+            configuration = HydraulicFixtures.Configuration(Model.HydraulicCouplingMode.Off);
+            configuration.TopOfStringPosition = oldTop - length + 1e-6;
+            SimulatorDrillString built = new SimulationParameters(configuration).Drillstring;
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(added, Is.GreaterThan(0));
+                Assert.That(activated.ElementSecondMomentOfArea[0], Is.Not.EqualTo(jarSecondMoment).Within(1e-12), "heavy-weight drill pipe above the jar");
+                Assert.That(activated.ElementLength, Is.EqualTo(built.ElementLength).Within(1e-9), "length");
+                Assert.That(activated.ElementDensity, Is.EqualTo(built.ElementDensity).Within(1e-9), "density");
+                Assert.That(activated.ElementArea, Is.EqualTo(built.ElementArea).Within(1e-12), "area");
+                Assert.That(activated.ElementInnerArea, Is.EqualTo(built.ElementInnerArea).Within(1e-12), "inner area");
+                Assert.That(activated.ElementOuterArea, Is.EqualTo(built.ElementOuterArea).Within(1e-12), "outer area");
+                Assert.That(activated.ElementToolJointInnerArea, Is.EqualTo(built.ElementToolJointInnerArea).Within(1e-12), "tool-joint inner area");
+                Assert.That(activated.ElementPolarInertia, Is.EqualTo(built.ElementPolarInertia).Within(1e-15), "polar inertia");
+                Assert.That(activated.ElementSecondMomentOfArea, Is.EqualTo(built.ElementSecondMomentOfArea).Within(1e-15), "second moment of area");
+                Assert.That(activated.ElementYoungModuli, Is.EqualTo(built.ElementYoungModuli).Within(1.0), "Young's modulus");
+                Assert.That(activated.ElementShearModuli, Is.EqualTo(built.ElementShearModuli).Within(1.0), "shear modulus");
+                Assert.That(activated.ElementFluidAddedMass, Is.EqualTo(built.ElementFluidAddedMass).Within(1e-9), "fluid added mass");
+                Assert.That(activated.ElementEccentricMass, Is.EqualTo(built.ElementEccentricMass).Within(1e-9), "eccentric mass");
+                Assert.That(activated.RelativeNodeDepth.Select(r => r - length).ToList(), Is.EqualTo(built.RelativeNodeDepth).Within(1e-9), "reference positions");
+            });
         }
     }
 }
