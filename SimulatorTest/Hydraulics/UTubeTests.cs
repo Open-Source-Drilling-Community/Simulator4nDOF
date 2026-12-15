@@ -244,6 +244,44 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
+        public void PumpNodeClusterNearAtmosphericPressureConvergesAtRest()
+        {
+            // Bit at 270 m, top of the string at 5 m. The BHA and the heavy-weight pipe fill the lowest 246 m and leave
+            // 19 m of drill pipe at the top. At Δt = 0.01 s that is less than two grid intervals (about 18 m each), so
+            // the passage becomes a lumped link. The pump node is then solved by Newton with the top of the next
+            // string branch, at about 2 bar, and round-off there kept the pressure steps above the 10⁻¹³·p
+            // tolerance. The solver gave up at t = 0 (a field case with the same layout).
+            HydraulicSubModels models = HydraulicFixtures.SubModels(0.02);
+            DrillStringHydraulicGeometry drillString = DrillStringHydraulicGeometry.FromDrillString(HydraulicFixtures.DrillString(), 270.0, 5.0);
+            CirculationSystem system = CirculationSystem.Build(new CirculationSystemDefinition
+            {
+                String = drillString,
+                Annulus = AnnulusHydraulicGeometry.Build(drillString, HydraulicFixtures.HoleDiameterAt, HydraulicFixtures.HoleSectionBottomDepths, 0.0),
+                HoleDepth = 500.0,
+                HoleDiameterAt = HydraulicFixtures.HoleDiameterAt,
+                VerticalDepthAt = HydraulicFixtures.VerticalDepthAt(),
+                SubModels = models,
+                Grid = HydraulicFixtures.Grid(0.01),
+                Pump = new MassRateBoundaryCondition(0.0),
+                Outlet = new PressureBoundaryCondition(Atmospheric)
+            });
+            system.InitializeAtRest(0.0);
+            Assert.That(system.Network.Clusters.Any(cluster => cluster.Nodes.Contains(system.PumpNode)), "the pump node is solved in a cluster");
+
+            int worst = 0;
+            for (int k = 0; k < 500; k++)
+            {
+                system.Network.Advance(0.01);
+                worst = Math.Max(worst, system.Network.Clusters.Max(c => c.LastIterationCount));
+            }
+            Assert.Multiple(() =>
+            {
+                Assert.That(MaximumSpeed(system), Is.LessThan(1e-5), "at rest");
+                Assert.That(worst, Is.LessThanOrEqualTo(6), "Newton iterations of the node clusters");
+            });
+        }
+
+        [Test]
         public void ShortOpenHoleIsALumpedStorage()
         {
             HydraulicSubModels models = HydraulicFixtures.SubModels(0.02);

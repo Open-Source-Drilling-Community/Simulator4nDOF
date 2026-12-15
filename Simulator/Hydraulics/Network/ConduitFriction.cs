@@ -44,5 +44,71 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Plus the minor losses spread along the conduit (tool joints), K_d·ρ·u|u|/2, which opposes the flow
             return wall + 0.5 * geometry.DistributedLossCoefficient * density * velocity * Math.Abs(velocity);
         }
+
+        /// <summary>
+        /// F_w of one piece of an interval (stage 6, note D2 section 2.9): the same law for a cross-section given
+        /// by its diameters, with the string (the inner wall of an annulus) moving axially, which is the clinging
+        /// of the annular flow to the pipe. The outer wall (casing or hole) is at rest.
+        /// </summary>
+        /// <param name="segment">Cross-section, loss coefficient and inner-wall velocity of the piece.</param>
+        /// <param name="friction">Wall-friction law of that cross-section.</param>
+        /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        public static double Force(in FrictionSegment segment, IWallFrictionModel friction, double velocity, double density, IRheologyModel rheology)
+        {
+            // An annulus needs an inner wall; a piece without string is a pipe of the hole diameter
+            bool annulus = segment.CrossSection == FlowGeometry.Annulus && segment.InnerDiameter > 0.0;
+            double inner = annulus ? segment.InnerDiameter : 0.0;
+            // Wall shear stresses with the string surface moving at its axial velocity and the hole at rest
+            WallShearStresses stresses = friction.Evaluate(new WallFrictionContext
+            {
+                Geometry = annulus ? FlowGeometry.Annulus : FlowGeometry.Pipe,
+                BulkVelocity = velocity,
+                OuterWallVelocity = 0.0,
+                InnerWallVelocity = annulus ? segment.InnerWallVelocity : 0.0,
+                Density = density,
+                OuterDiameter = segment.OuterDiameter,
+                InnerDiameter = inner,
+                Roughness = segment.Roughness,
+                Rheology = rheology
+            });
+            // Shear force on the two wetted perimeters per unit flow area, plus the distributed minor losses
+            double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
+            double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
+            return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
+        }
+    }
+
+    /// <summary>
+    /// A piece of a grid interval with its own cross-section (stage 6, note D2 section 2.9): a length of the
+    /// wellbore where neither the hole diameter nor the string component changes. An interval of the wellbore
+    /// grid is the series of its pieces; its friction is the length-weighted mean of their pressure gradients.
+    /// </summary>
+    public struct FrictionSegment
+    {
+        /// <summary>Length of the piece [m].</summary>
+        public double Length;
+
+        /// <summary>Annulus around the string, or pipe of the hole diameter where there is no string.</summary>
+        public FlowGeometry CrossSection;
+
+        /// <summary>Casing or hole inner diameter [m].</summary>
+        public double OuterDiameter;
+
+        /// <summary>String outer diameter seen by the flow, the minimum gap applied; zero for a pipe [m].</summary>
+        public double InnerDiameter;
+
+        /// <summary>Wall roughness [m].</summary>
+        public double Roughness;
+
+        /// <summary>Distributed minor losses of the tool joints, K_d [1/m].</summary>
+        public double LossCoefficient;
+
+        /// <summary>Axial velocity of the string surface, positive towards +s of the branch [m/s].</summary>
+        public double InnerWallVelocity;
+
+        /// <summary>Flow area of the cross-section, π(D_o² − D_i²)/4 [m²].</summary>
+        public double FlowArea;
     }
 }

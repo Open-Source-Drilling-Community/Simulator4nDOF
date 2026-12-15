@@ -84,9 +84,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public BitRockModelEnum BitRockModelEnum { get; set; } = BitRockModelEnum.Detournay;
         public SolverType SolverType { get; set; }
 
-        // Transient hydraulic model (Simulator/Hydraulics): Off, or Uncoupled with the geometry of the initial
-        // configuration and no exchange with the mechanics. OneWay and TwoWay come with later stages.
+        // Transient hydraulic model (Simulator/Hydraulics): Off; Uncoupled with the geometry of the initial
+        // configuration and no exchange with the mechanics; OneWay, where the hydraulics follows the motion of the
+        // string (stage 6 of the integration plan). TwoWay comes with later stages.
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
+        // A float valve (check valve) above the bit nozzles, which stops mud from flowing back into the string,
+        // for example while the string is run in. Not in the service API yet.
+        public bool HydraulicBitFloatValve = false;
         // The grid spacing follows from the CFL condition at the outer time step, Δs = (c + margin)·Δt/Cr; a
         // positive length below that spacing makes the grid finer, and the hydraulics then take sub-steps.
         public double HydraulicGridLength = 0;                       // [m] largest grid spacing (0 - derived from the time step)

@@ -22,12 +22,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// cavity, as in <see cref="HydraulicNode"/>, and the others are solved again; a cavity that refills
     /// collapses. The clusters are small (a few nodes), so the linear systems are solved densely.
     /// </para>
+    /// <para>
+    /// Newton stops when a full step changes every pressure by less than 10⁻¹³ of it plus 10⁻⁹ Pa, or when every
+    /// residual is down to the round-off of the terms it sums. Without the second test, round-off can keep a
+    /// cluster near atmospheric pressure stepping forever.
+    /// </para>
+    /// <para>
+    /// A step that makes the residuals larger (in the Euclidean norm of the mass balances) is halved until they
+    /// decrease: a backtracking line search. Smooth element laws never need it, so their iterates are those of the
+    /// plain Newton method; a law whose conductance changes by orders of magnitude over a small pressure
+    /// difference, such as a check valve that closes (stage 6), would otherwise make the iterates bounce between
+    /// its two branches.
+    /// </para>
     /// </remarks>
     public sealed class NodeClusterSolver
     {
         // Newton iterations allowed per pass, and passes allowed to settle which nodes hold a cavity
         private const int MaximumIterations = 60;
         private const int MaximumCavitationPasses = 6;
+        // Halvings of one Newton step allowed by the line search
+        private const int MaximumBacktracks = 40;
+        // Machine ε of double (not double.Epsilon, the smallest denormal), and the number of rounding errors of
+        // the summed terms within which a residual counts as zero
+        private const double MachineEpsilon = 2.220446049250313e-16;
+        private const double RoundOffMultiple = 64.0;
 
         // The nodes and links of the cluster, and for each link the indices of its two nodes in "nodes"
         private readonly HydraulicNode[] nodes;
@@ -45,8 +63,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // Work arrays of the Newton step (allocated once, sized for the largest number of unknowns)
         private readonly double[,] jacobian;
         private readonly double[] residual;
+        // Sum of the magnitudes of the terms of each residual, which sets how small round-off lets it get
+        private readonly double[] residualScale;
         private readonly double[] step;
         private readonly double[] inflow;
+        // Pressures before the last step, for the line search
+        private readonly double[] previousPressure;
         private int unknownCount;
 
         /// <param name="nodes">Nodes of the cluster.</param>
@@ -70,8 +92,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             int candidates = this.nodes.Count(node => !node.HasPrescribedPressure);
             jacobian = new double[candidates, candidates];
             residual = new double[candidates];
+            residualScale = new double[candidates];
             step = new double[candidates];
             inflow = new double[this.nodes.Length];
+            previousPressure = new double[this.nodes.Length];
         }
 
         /// <summary>Nodes of the cluster.</summary>
@@ -183,10 +207,42 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         private void Iterate(double time, double timeStep)
         {
+            // Norm of the residuals before the last step, and the fraction of that step that was taken
+            double previousNorm = double.PositiveInfinity;
+            double lastScale = 0.0;
             for (int iteration = 1; iteration <= MaximumIterations; iteration++)
             {
-                // Residuals F and Jacobian J at the current iterate, then the Newton step δ solving J·δ = −F
+                // Residuals F and Jacobian J at the current iterate
                 Assemble(timeStep);
+                // Converged at the round-off floor: every residual is within a few rounding errors of the terms it
+                // sums, so the Newton step would be round-off too. The pressure test below cannot always see this.
+                // When the nodes of a cluster move together and only their storage V/c² and their branch admittances
+                // hold that common motion, the round-off of F becomes pressure steps of up to about ε·ρ·c² ≈ 10⁻⁶ Pa.
+                // Near atmospheric pressure that exceeds the 10⁻¹³·p tolerance at every iteration (a pump node joined
+                // to the string by a lumped link, at rest). Never on the first iteration, whose end densities were
+                // those of the previous level.
+                if (iteration > 1 && ResidualsAtRoundOff())
+                    return;
+                // Line search: the last step made the residuals larger, so go back and take half of it, until they
+                // decrease (or the step has become negligible). Not after the first step, whose residuals were
+                // assembled with the end densities of the previous level and so are not comparable.
+                double norm = ResidualNorm();
+                for (int backtrack = 0; iteration > 2 && norm > previousNorm && backtrack < MaximumBacktracks; backtrack++)
+                {
+                    lastScale *= 0.5;
+                    for (int i = 0; i < nodes.Length; i++)
+                    {
+                        int r = unknownIndex[i];
+                        if (r >= 0)
+                            pressure[i] = previousPressure[i] + lastScale * step[r];
+                    }
+                    UpdateEndDensities();
+                    Assemble(timeStep);
+                    norm = ResidualNorm();
+                    LastIterationCount++;
+                }
+                previousNorm = norm;
+                // Newton step δ solving J·δ = −F
                 for (int r = 0; r < unknownCount; r++)
                     step[r] = -residual[r];
                 SolveDense(jacobian, step, unknownCount);
@@ -202,11 +258,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Apply the (possibly scaled) step; converged when every change is negligible, but never on the
                 // first iteration, whose densities were those of the previous level
                 bool converged = iteration > 1;
+                lastScale = scale;
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     int r = unknownIndex[i];
                     if (r < 0)
                         continue;
+                    previousPressure[i] = pressure[i];
                     double change = scale * step[r];
                     if (!double.IsFinite(change))
                         throw new InvalidOperationException($"Node '{nodes[i].Name}': the cluster solve diverged at t = {time} s.");
@@ -216,12 +274,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         converged = false;
                 }
                 // Densities at the branch ends follow the new iterate
-                for (int i = 0; i < nodes.Length; i++)
-                {
-                    HydraulicNode node = nodes[i];
-                    for (int k = 0; k < node.Ends.Count; k++)
-                        endDensity[i][k] = node.Ends[k].Branch.EndDensity(node.Ends[k].End, pressure[i]);
-                }
+                UpdateEndDensities();
                 LastIterationCount++;
                 // Done once a full, unscaled step changed nothing
                 if (converged && scale == 1.0)
@@ -237,6 +290,26 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 $"The pressures of nodes {string.Join(", ", nodes.Select(node => $"'{node.Name}'"))} did not converge in {MaximumIterations} Newton iterations at t = {time} s.");
         }
 
+        /// <summary>Densities at the branch ends at the current iterate.</summary>
+        private void UpdateEndDensities()
+        {
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                HydraulicNode node = nodes[i];
+                for (int k = 0; k < node.Ends.Count; k++)
+                    endDensity[i][k] = node.Ends[k].Branch.EndDensity(node.Ends[k].End, pressure[i]);
+            }
+        }
+
+        /// <summary>Euclidean norm of the residuals of the last assembly [kg/s].</summary>
+        private double ResidualNorm()
+        {
+            double sum = 0.0;
+            for (int r = 0; r < unknownCount; r++)
+                sum += residual[r] * residual[r];
+            return Math.Sqrt(sum);
+        }
+
         /// <summary>Residuals F and Jacobian ∂F/∂p of the unknown nodes at the current iterate.</summary>
         private void Assemble(double timeStep)
         {
@@ -244,6 +317,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             for (int r = 0; r < unknownCount; r++)
             {
                 residual[r] = 0.0;
+                residualScale[r] = 0.0;
                 for (int c = 0; c < unknownCount; c++)
                     jacobian[r, c] = 0.0;
             }
@@ -257,6 +331,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Start the balance with the prescribed external rate
                 double f = externalMassRate[i];
                 double diagonal = 0.0;
+                // Magnitudes of the terms summed into F, for its round-off
+                double magnitude = Math.Abs(externalMassRate[i]);
                 for (int k = 0; k < node.Ends.Count; k++)
                 {
                     // Mass rate into the node from this end, w·u with u from the end's characteristic:
@@ -264,16 +340,21 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     // by w·Y
                     var (branch, end) = node.Ends[k];
                     (double constant, double admittance) = branch.EndCharacteristic(end);
-                    double weight = endDensity[i][k] * branch.Area;
+                    double weight = endDensity[i][k] * branch.EndStepArea(end);
                     f += end == FlowPathEnd.Outlet
                         ? weight * (constant - pressure[i] * admittance)
                         : -weight * (constant + pressure[i] * admittance);
                     diagonal -= weight * admittance;
+                    magnitude += weight * (Math.Abs(constant) + Math.Abs(pressure[i] * admittance));
                 }
                 // The storage takes V·(ρ(p) − ρ_old)/Δt, which rises with p by V·(∂ρ/∂p)/Δt
                 (double storageRate, double storageDerivative) = node.Storage(pressure[i], oldDensity[i], timeStep);
                 residual[r] = f - storageRate;
                 jacobian[r, r] = diagonal - storageDerivative;
+                // The storage rate is the small difference of V·ρ(p)/Δt and V·ρ_old/Δt, two large terms
+                if (node.HasStorage)
+                    magnitude += 2.0 * Math.Max(node.EffectiveStorageVolume, node.NextEffectiveStorageVolume) * Math.Abs(oldDensity[i]) / timeStep;
+                residualScale[r] = magnitude;
             }
             // Links: the element's mass rate ṁ(p₁, p₂) leaves node 1 and enters node 2; its derivatives fill the
             // diagonal and the off-diagonal terms that couple the two nodes
@@ -282,10 +363,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 int a = linkNode1[l], b = linkNode2[l];
                 LumpedElementFlow flow = links[l].Evaluate(pressure[a], pressure[b]);
                 int ra = unknownIndex[a], rb = unknownIndex[b];
+                // Round-off of ṁ: mostly that of Δp = p₁ + ρ·g·Δz − p₂, near rest the small difference of two large
+                // pressures, carried through the element's dṁ/dΔp
+                double linkMagnitude = Math.Abs(flow.MassRate)
+                    + Math.Abs(flow.MassRateDerivativePressure1 * pressure[a])
+                    + Math.Abs(flow.MassRateDerivativePressure2 * pressure[b]);
                 if (ra >= 0)
                 {
                     // Node 1 loses ṁ: −ṁ in its balance, −∂ṁ/∂p₁ and −∂ṁ/∂p₂ in its row
                     residual[ra] -= flow.MassRate;
+                    residualScale[ra] += linkMagnitude;
                     jacobian[ra, ra] -= flow.MassRateDerivativePressure1;
                     if (rb >= 0)
                         jacobian[ra, rb] -= flow.MassRateDerivativePressure2;
@@ -294,11 +381,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 {
                     // Node 2 gains ṁ (the "+ṁ_b" of the corrected eq. 97): +ṁ, +∂ṁ/∂p₂ and +∂ṁ/∂p₁ in its row
                     residual[rb] += flow.MassRate;
+                    residualScale[rb] += linkMagnitude;
                     jacobian[rb, rb] += flow.MassRateDerivativePressure2;
                     if (ra >= 0)
                         jacobian[rb, ra] += flow.MassRateDerivativePressure1;
                 }
             }
+        }
+
+        /// <summary>
+        /// True when every residual of the last assembly is within <see cref="RoundOffMultiple"/> rounding errors
+        /// of the sum of the magnitudes of its terms, the smallest that floating point can resolve it to.
+        /// </summary>
+        private bool ResidualsAtRoundOff()
+        {
+            for (int r = 0; r < unknownCount; r++)
+            {
+                // The negated test also rejects a NaN residual, which the step check then reports as a divergence
+                if (!(Math.Abs(residual[r]) <= RoundOffMultiple * MachineEpsilon * residualScale[r]))
+                    return false;
+            }
+            return true;
         }
 
         /// <summary>Mass rates into every node from its branch ends and links at the current pressures.</summary>
@@ -330,7 +433,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 foreach (var (branch, end) in nodes[i].Ends)
                 {
                     double velocity = branch.SetEndPressure(end, pressure[i]);
-                    double massRate = branch.EndDensity(end, pressure[i]) * branch.Area * velocity;
+                    double massRate = branch.EndDensity(end, pressure[i]) * branch.EndStepArea(end) * velocity;
                     inflow[i] += end == FlowPathEnd.Outlet ? massRate : -massRate;
                 }
             }

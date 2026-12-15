@@ -56,6 +56,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         /// <summary>Total flow area of the nozzles, for a bit [m²]; null when not given.</summary>
         public double? TotalFlowArea { get; init; }
 
+        /// <summary>
+        /// Mean closed cross-section of the component, Σ π·OD²/4·ℓ over its parts divided by their length, joints
+        /// included [m²]: the steel and bore volume it displaces per metre (stage 6, note D2 section 2.10). Zero
+        /// when not computed; <see cref="DisplacementArea"/> then falls back to the body.
+        /// </summary>
+        public double ClosedArea { get; init; }
+
+        /// <summary>Closed cross-section for the displacement: <see cref="ClosedArea"/>, or that of the body when it is not given [m²].</summary>
+        public double DisplacementArea => ClosedArea > 0.0 ? ClosedArea : 0.25 * Math.PI * OuterDiameter * OuterDiameter;
+
         /// <summary>True when the parts give pressure-loss constants.</summary>
         public bool HasPressureLossConstants => (LowFlowRateConstant ?? 0.0) > 0.0 || (HighFlowRateConstant ?? 0.0) > 0.0;
 
@@ -91,13 +101,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
         private const double DiameterTolerance = 1e-4;
 
         // Private: a geometry is only built by FromDrillString, which orders and cuts the components
-        private DrillStringHydraulicGeometry(IReadOnlyList<StringComponentSection> components, StringComponentSection bit, double topDepth, double bitDepth)
+        private DrillStringHydraulicGeometry(IReadOnlyList<StringComponentSection> components, StringComponentSection bit, double topDepth, double bitDepth, double bitLength)
         {
             Components = components;
             Bit = bit;
             TopDepth = topDepth;
             BitDepth = bitDepth;
+            BitLength = bitLength;
         }
+
+        /// <summary>
+        /// Length of the bit [m]. Hydraulically the bit has no length (it is given to the component above it), but
+        /// the displacement of a moving string sees its closed outer diameter over this length (stage 6).
+        /// </summary>
+        public double BitLength { get; }
 
         /// <summary>Components in the hole from the top of the string to the component above the bit.</summary>
         public IReadOnlyList<StringComponentSection> Components { get; }
@@ -183,6 +200,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
             StringComponentSection? bit = null;
             double bottom = bitDepth;
             double pendingBitLength = 0.0;
+            double bitLength = 0.0;
             foreach (var (component, count) in units)
             {
                 // The stack has reached the top of the string: the remaining components are not in the hole
@@ -201,6 +219,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
                 {
                     bit = Describe(component, parts, count, bitDepth, bitDepth);
                     pendingBitLength = unitLength;
+                    bitLength = unitLength;
                     continue;
                 }
                 // Place the component on top of the stack, extended by the bit length when it sits on the bit,
@@ -231,7 +250,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
             // of the string is that of the uppermost component: the requested depth, or deeper when the string is
             // shorter than the hole
             components.Reverse();
-            return new DrillStringHydraulicGeometry(components, bit, components[0].TopDepth, bitDepth);
+            return new DrillStringHydraulicGeometry(components, bit, components[0].TopDepth, bitDepth, bitLength);
         }
 
         /// <summary>
@@ -321,7 +340,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry
                 LowFlowRateConstant = low > 0.0 ? count * low : null,
                 HighFlowRateConstant = high > 0.0 ? count * high : null,
                 ThresholdFlowRate = threshold,
-                TotalFlowArea = area
+                TotalFlowArea = area,
+                // Closed outer cross-section averaged over the parts of one repetition, joints included
+                ClosedArea = repetitionLength > 0.0 ? parts.Sum(part => 0.25 * Math.PI * part.OuterDiameter * part.OuterDiameter * part.TotalLength) / repetitionLength : 0.25 * Math.PI * bodyOuter * bodyOuter
             };
         }
     }
