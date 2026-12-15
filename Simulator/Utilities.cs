@@ -276,18 +276,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 step1 = dx[i - 1];
                 step2 = dx[i];
                 weight = step1 + step2;
-                secondDerivative[i] = (step2 * values[i + 1] - weight * values[i] + step1 * values[i - 1]) / (step2 * step1 * weight);                
+                secondDerivative[i] = 2.0 * (step2 * values[i + 1] - weight * values[i] + step1 * values[i - 1]) / (step2 * step1 * weight);                
             }
             //Use the second order forward
             step1 = dx[0];
             step2 = dx[1];
             weight = step1 + step2;                
-            secondDerivative[0] = (step2 * values[2]  - weight * values[1] + step1 * values[0]) / (step2 * step1 * weight);
+            secondDerivative[0] = 2.0 * (step2 * values[2]  - weight * values[1] + step1 * values[0]) / (step2 * step1 * weight);
             //Use the second order backward
             step1 = dx[n - 3];
             step2 = dx[n - 2];
             weight = step1 + step2;        
-            secondDerivative[n - 1] = (step2 * values[n - 1] - weight * values[n - 2] + step1 * values[n - 3]) / (step2 * step1 * weight);          
+            secondDerivative[n - 1] = 2.0 * (step2 * values[n - 1] - weight * values[n - 2] + step1 * values[n - 3]) / (step2 * step1 * weight);          
             return secondDerivative;        
         }
 

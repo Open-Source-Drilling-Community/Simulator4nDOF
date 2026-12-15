@@ -352,8 +352,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 massProportionalDampingLateral[i] += parameters.Drillstring.MassProportionalLateral * lateralMass;
                 massProportionalDampingLateral[i + 1] += parameters.Drillstring.MassProportionalLateral * lateralMass;
                 // ---------- Lateral Stiffness -----------
-                double lateralStiffness = Math.PI * Math.PI * Math.PI * parameters.Drillstring.ElementYoungModuli[i] * parameters.Drillstring.ElementSecondMomentOfArea[i]
-                            / parameters.Drillstring.ElementLength[i];
+                double lateralStiffness = Math.PI * Math.PI * Math.PI * Math.PI * parameters.Drillstring.ElementYoungModuli[i] * parameters.Drillstring.ElementSecondMomentOfArea[i]
+                            / (2.0 * parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i]);
                 lateralGeometricStiffnessCoefficient[i] = lateralAxialInducedStiffness;
                 lateralPressureInducedStiffness[i] = (lateralExternalPressureStiffness - lateralInternalPressureStiffness) * lateralAxialInducedStiffness;
                 lateralStiffnessLeft[i + 1] = - lateralStiffness;
@@ -542,8 +542,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 isFirst = i == 0;
                 // Normal force components in Frenet-Serret coordinate system
                 InertiaTimesYoungModulus = isFirst ?
-                                parameters.Drillstring.ElementYoungModuli[0] * parameters.Drillstring.ElementPolarInertia[0] :
-                                parameters.Drillstring.ElementYoungModuli[i - 1] * parameters.Drillstring.ElementPolarInertia[i - 1];
+                                parameters.Drillstring.ElementYoungModuli[0] * (2.0 * parameters.Drillstring.ElementPolarInertia[0]) :
+                                parameters.Drillstring.ElementYoungModuli[i - 1] * (2.0 *parameters.Drillstring.ElementPolarInertia[i - 1]);
                 binormalForce = parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.bz[i]
                                 + parameters.Trajectory.Curvature[i] * torqueDerivative[i]
                                 + parameters.Trajectory.CurvatureDerivative[i] * torque[i]
