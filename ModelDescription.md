@@ -126,7 +126,7 @@ $$
 **Elastic force.** Each lateral element couples its two nodes through a bending stiffness and a geometric stiffness from the tension and the pressures:
 
 $$
-k_{b,k}=\frac{\pi^3E_kI_k}{L_k^3},\qquad \gamma_k=\frac{\pi^2}{2L_k},\qquad k^g_k=\tfrac12\left(T_k+T_{k+1}\right)\gamma_k+k^p_k
+k_{b,k}=\frac{\pi^4E_kI_k}{2L_k^3},\qquad \gamma_k=\frac{\pi^2}{2L_k},\qquad k^g_k=\tfrac12\left(T_k+T_{k+1}\right)\gamma_k+k^p_k
 $$
 
 $$
@@ -357,7 +357,7 @@ The equations above are those of the code. Reading the code showed the following
 **Corrected** (commit `bdbd6ff`, on branch `hydraulics-stage-6-7`). `SimulatorTest/MechanicsCorrectionTests.cs` checks each correction against physics that does not depend on the code; each of its tests fails on the code before the commit.
 
 1. **Sign of the bit torque.** It was $+\Gamma_{bit}$. With that sign, a bit held by the stick condition (TOB equal to the elastic torque) received twice the elastic torque.
-2. **Bending stiffness.** It was $\pi^3EI/L$, in N·m. It is now $\pi^3EI/L^3$, in N/m like the geometric term. (The half-sine shape behind $\gamma=\pi^2/(2L)$ would give $\pi^4EI/(2L^3)$; the coefficient $\pi^3$ was kept.)
+2. **Bending stiffness.** It was $\pi^3EI/L$, in N·m. It is now $\pi^4EI/(2L^3)$, in N/m like the geometric term: the stiffness of the half-sine shape behind $\gamma=\pi^2/(2L)$ (commit `bdbd6ff` had $\pi^3EI/L^3$; changed to the half-sine value on main in `35f2939`).
 3. **Second moment of area.** The pre-stress loads and the bending-moment output used the polar moment $J=2I$ for $EI$.
 4. **Static tension.**
    - The increments $\tfrac12(\sigma'_k+\sigma'_{k-1})$ were divided by the element length instead of multiplied, with reversed indices.

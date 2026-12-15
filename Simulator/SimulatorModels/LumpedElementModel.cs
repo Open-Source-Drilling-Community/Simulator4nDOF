@@ -441,15 +441,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             lateralInverseStiffnessTimesMass = CalculateLateralInverseStiffnessTimesMass();
         }
         /// <summary>
-        /// Bending stiffness k_b = π³·E·I/L³ [N/m] that couples the lateral displacements of the two nodes of a
-        /// lateral element of length L.
+        /// Bending stiffness k_b = π⁴·E·I/(2·L³) [N/m] that couples the lateral displacements of the two nodes of a
+        /// lateral element of length L. It is the stiffness of the half-sine mode u = U·sin(πz/L), whose strain
+        /// energy is E·I·π⁴·U²/(4·L³).
         /// </summary>
         /// <param name="youngModulus">Young's modulus E [Pa].</param>
         /// <param name="secondMomentOfArea">Second moment of area I [m⁴].</param>
         /// <param name="length">Element length L [m].</param>
         /// <returns>The bending stiffness of the element [N/m].</returns>
         public static double LateralBendingStiffness(double youngModulus, double secondMomentOfArea, double length) =>
-            Math.PI * Math.PI * Math.PI * youngModulus * secondMomentOfArea / (length * length * length);
+            Math.PI * Math.PI * Math.PI * Math.PI * youngModulus * secondMomentOfArea / (2.0 * length * length * length);
         /// <summary>
         /// Computes the bending moments at each interior node using the half-sine mode-shape
         /// hypothesis: <c>M = E·I·(d²u/dz²)</c>, where the curvature is approximated as

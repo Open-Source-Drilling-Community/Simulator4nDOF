@@ -85,13 +85,13 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
         }
 
         [Test]
-        public void LateralBendingStiffnessIsPiCubedEIOverLCubed()
+        public void LateralBendingStiffnessIsPiToTheFourthEIOverTwoLCubed()
         {
             const double youngModulus = 2.07e11, secondMomentOfArea = 4.5e-6, length = 6.0;
             double stiffness = LumpedElementModel.LateralBendingStiffness(youngModulus, secondMomentOfArea, length);
             Assert.Multiple(() =>
             {
-                Assert.That(stiffness, Is.EqualTo(Math.Pow(Math.PI, 3) * youngModulus * secondMomentOfArea / Math.Pow(length, 3)).Within(1e-9).Percent);
+                Assert.That(stiffness, Is.EqualTo(Math.Pow(Math.PI, 4) * youngModulus * secondMomentOfArea / (2.0 * Math.Pow(length, 3))).Within(1e-9).Percent);
                 Assert.That(LumpedElementModel.LateralBendingStiffness(youngModulus, secondMomentOfArea, 2.0 * length), Is.EqualTo(stiffness / 8.0).Within(1e-9).Percent, "k_b ∝ 1/L³ [N/m]");
             });
         }
