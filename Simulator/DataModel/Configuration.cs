@@ -28,6 +28,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public int LateralElementsPerAxialElement = 5; // [-] Number of lateral elements per axial-torsional element (1 - same discretization for all DoF)
         public double MinimumAxialElementLength = 10; // [m] Shorter axial-torsional elements are merged with their neighbours (0 - no merging)
         public double MinimumElementLength = 1.0; // [m] Shorter components (e.g. the bit) are merged with their neighbour into a lateral element with equivalent properties (0 - no merging)
+        public double BitOnBottomTolerance = 1e-3; // [m] The bit is on bottom while it is less than this above the deepest point reached
 
         public required double SensorDistanceFromBit = 63;  // [m] axial distance(relative to bit depth) of an IMU measuring downhole RPM and accelerations
         public required Vector<double> SleeveDistancesFromBit; // [m] Sleeve distances from bit

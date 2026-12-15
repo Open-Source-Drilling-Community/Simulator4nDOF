@@ -36,11 +36,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         // Transient hydraulic model; null in coupling mode Off. In mode Uncoupled it exchanges nothing with the
         // mechanics, which keep the static SimulatorFlow.
         private readonly HydraulicModel? hydraulicModel;
+        // [m] The bit is on bottom while it is less than this above the deepest point reached
+        private readonly double bitOnBottomTolerance;
 
         public Solver(SimulationParameters simulationParameters, in DataModel.Configuration configuration)
         {
             this.parameters = simulationParameters;
             this.configuration = configuration;
+            bitOnBottomTolerance = configuration.BitOnBottomTolerance;
         
             state = new State(in simulationParameters);                        
             output = new Output(in simulationParameters, in configuration);
@@ -158,10 +161,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             state.BitDepth = parameters.Input.InitialBitDepth + state.ZDisplacement[state.ZDisplacement.Count - 1];
             state.TopDrive.AxialPosition = parameters.Input.InitialTopOfStringPosition + state.TopDrive.RelativeAxialPosition;
 
-            if (state.HoleDepth < state.BitDepth && !state.BitOnBotton)
+            //  The bit is on bottom while it is within the tolerance of the deepest point reached, so that the small
+            // axial vibrations of a drilling bit do not take it off bottom at every step
+            bool onBottom = state.BitDepth > state.HoleDepth - bitOnBottomTolerance;
+            if (onBottom && !state.BitOnBotton)
                 state.OnBottomStart = state.Step;
 
-            state.BitOnBotton = state.HoleDepth < state.BitDepth;// || state.onBottom_startIdx > 0;            
+            state.BitOnBotton = onBottom;
             state.HoleDepth = Math.Max(state.BitDepth, state.HoleDepth);
         }
 
