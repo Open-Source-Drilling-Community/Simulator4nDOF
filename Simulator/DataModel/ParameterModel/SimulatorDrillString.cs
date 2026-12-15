@@ -155,7 +155,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         public List<double> ElementEccentricMass = new();
 
         /// <summary>
-        /// [m] Inactive element length vector
+        /// [m] Inactive element length vector. The inactive lists are bit-first: the first entry is the
+        /// element right above the top of the active string, the next one to be activated, and the last
+        /// one is repeated once the others are active
         /// </summary>
         public List<double> InactiveElementLength = new();
         /// <summary>
@@ -249,7 +251,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// </summary>
         public List<int> AxialElementLateralCount = new();
         /// <summary>
-        /// [-] Number of lateral elements in each inactive axial-torsional element
+        /// [-] Number of lateral elements in each inactive axial-torsional element (bit-first, as the inactive lists)
         /// </summary>
         public List<int> InactiveAxialElementLateralCount = new();
         /// <summary>
@@ -443,6 +445,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea[mergedComponentArea.Count - 1] += sectionRepetitions * part.TotalLength * part.CrossSectionArea;
                             mergedComponentDensity[mergedComponentDensity.Count - 1] += sectionRepetitions * part.TotalLength * part.MaterialDensity;
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
+                            // Gross area of the outer diameter: steel area plus bore area
                             double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea[mergedComponentInnerArea.Count - 1] += sectionRepetitions * part.TotalLength * innerArea;
                             mergedComponentOuterArea[mergedComponentOuterArea.Count - 1] += sectionRepetitions * part.TotalLength * outerArea;
@@ -466,6 +469,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea.Add(sectionRepetitions * part.TotalLength * part.CrossSectionArea);
                             mergedComponentDensity.Add(sectionRepetitions * part.TotalLength * part.MaterialDensity);
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
+                            // Gross area of the outer diameter: steel area plus bore area
                             double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea.Add(sectionRepetitions * part.TotalLength * innerArea);
                             mergedComponentOuterArea.Add(sectionRepetitions * part.TotalLength * outerArea);
@@ -612,8 +616,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                         InactiveElementInnerRadius.Add( mergedComponentInnerRadius[i] );
                         InactiveElementInnerArea.Add( mergedComponentInnerArea[i] );
                         InactiveElementOuterArea.Add( mergedComponentOuterArea[i] );
-                        InactiveElementToolJointOuterArea.Add( Math.PI / 4.0 * (mergedComponentToolJointMaxOuterDiameter[i] * mergedComponentToolJointMaxOuterDiameter[i]
-                            - mergedComponentToolJointMinInnerDiameter[i] * mergedComponentToolJointMinInnerDiameter[i]) );
+                        // Gross area of the tool-joint outer diameter, as for the active elements
+                        InactiveElementToolJointOuterArea.Add( Math.PI / 4.0 * mergedComponentToolJointMaxOuterDiameter[i] * mergedComponentToolJointMaxOuterDiameter[i] );
                         InactiveElementToolJointInnerArea.Add( Math.PI / 4.0 * mergedComponentToolJointMinInnerDiameter[i] * mergedComponentToolJointMinInnerDiameter[i] );
                         double volume = mergedComponentArea[i] * mergedComponentLength[i] / (double) numberOfElementsInSection;
                         InactiveElementFluidAddedMass.Add( fluidDensity * volume );
@@ -651,26 +655,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             ElementWeightCorrectionFactor.Reverse();
             ElementSecondMomentOfArea.Reverse();
             RelativeNodeDepth.Reverse();
-
-            InactiveElementLength.Reverse();
-            InactiveElementDensity.Reverse();
-            InactiveElementOuterRadius.Reverse();
-            InactiveElementYoungModuli.Reverse();
-            InactiveElementShearModuli.Reverse();
-            InactiveElementPolarInertia.Reverse();
-            InactiveElementFluidAddedMass.Reverse();
-            InactiveElementArea.Reverse();
-            InactiveElementInnerRadius.Reverse();
-            InactiveElementInnerArea.Reverse();
-            InactiveElementOuterArea.Reverse();
-            InactiveElementToolJointOuterArea.Reverse();
-            InactiveElementToolJointInnerArea.Reverse();
-            InactiveElementEccentricMass.Reverse();
-            InactiveElementEccentricity.Reverse();
-            InactiveElementWeightCorrectionFactor.Reverse();
-            InactiveElementSecondMomentOfArea.Reverse();
             AxialElementLateralCount.Reverse();
-            InactiveAxialElementLateralCount.Reverse();
+            //  The inactive lists stay bit-first: their first entry is the element right above the top of the
+            // active string, which ActivateElements adds next
 
 
             NodeOuterRadius.Add(ElementOuterRadius[0]);
@@ -965,7 +952,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             ElementEccentricMass.Insert(0, InactiveElementEccentricMass[0]);
             ElementSecondMomentOfArea.Insert(0, InactiveElementSecondMomentOfArea[0]);
            
-            RelativeNodeDepth.Insert(0, topOfString);
+            //  The new top node takes the reference position of the old top node, and the old nodes move down by
+            // the length of the new element (State.AddNewLumpedElement reduces their displacements by the same
+            // amount), so the reference positions keep increasing by the element lengths from the top
+            RelativeNodeDepth.Insert(0, RelativeNodeDepth[0]);
             // Add the length of the new element to all the depth nodes
             for (int i = 1; i < RelativeNodeDepth.Count; i++)
             {
