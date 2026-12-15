@@ -265,7 +265,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         }
         public static Vector<double> ComputeSecondDerivative(Vector<double> values, List<double> dx)
         {
-            // Adapted to non-uniform grids            
+            // Adapted to non-uniform grids: dx[i] is the spacing between nodes i and i + 1.
+            // f'' = 2 (h1 f+ - (h1 + h2) f + h2 f-) / (h1 h2 (h1 + h2)), with h1 = dx[i - 1] and h2 = dx[i]; exact for a quadratic
             int n = values.Count;
             Vector<double> secondDerivative = Vector<double>.Build.Dense(n);
             double step1;
@@ -276,18 +277,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 step1 = dx[i - 1];
                 step2 = dx[i];
                 weight = step1 + step2;
-                secondDerivative[i] = 2.0 * (step2 * values[i + 1] - weight * values[i] + step1 * values[i - 1]) / (step2 * step1 * weight);                
+                secondDerivative[i] = 2.0 * (step1 * values[i + 1] - weight * values[i] + step2 * values[i - 1]) / (step2 * step1 * weight);                
             }
             //Use the second order forward
             step1 = dx[0];
             step2 = dx[1];
             weight = step1 + step2;                
-            secondDerivative[0] = 2.0 * (step2 * values[2]  - weight * values[1] + step1 * values[0]) / (step2 * step1 * weight);
+            secondDerivative[0] = 2.0 * (step1 * values[2]  - weight * values[1] + step2 * values[0]) / (step2 * step1 * weight);
             //Use the second order backward
             step1 = dx[n - 3];
             step2 = dx[n - 2];
             weight = step1 + step2;        
-            secondDerivative[n - 1] = 2.0 * (step2 * values[n - 1] - weight * values[n - 2] + step1 * values[n - 3]) / (step2 * step1 * weight);          
+            secondDerivative[n - 1] = 2.0 * (step1 * values[n - 1] - weight * values[n - 2] + step2 * values[n - 3]) / (step2 * step1 * weight);          
             return secondDerivative;        
         }
 
