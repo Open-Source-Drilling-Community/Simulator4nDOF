@@ -8,13 +8,14 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
 {
     /// <summary>
     /// Pins the static flow profiles of <see cref="SimulatorFlow"/>, which feed the mechanics in hydraulic
-    /// coupling mode Off. The values were recorded before the PVT law moved to
-    /// <c>Hydraulics.SubModels.Pvt.PolynomialPvt</c>, and that move reproduces them bit for bit.
+    /// coupling mode Off.
     /// </summary>
     /// <remarks>
-    /// The values include the known errors of the static model: the pressures follow MD rather than TVD,
-    /// and dSigmaDx is still zero after construction. A correction of the static model changes them on
-    /// purpose and records a new baseline here.
+    /// The baseline was recorded after the correction of the static model: the pressures and temperatures
+    /// march from the surface datum along TVD, node by node without lag, and dSigmaDx follows the buoyant weight
+    /// of its element. Checks by hand for the first fluid: annulus pressure at the bit 0.1 MPa + 1318·9.81·2638 m
+    /// ≈ 34.2 MPa, annulus temperature 280 K + ∫γ dz over 2638 m TVD ≈ 357.5 K. The earlier baseline followed MD
+    /// (59.2 MPa, 425 K at the bit).
     /// </remarks>
     public class SimulatorFlowTests
     {
@@ -80,6 +81,19 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
         private static void AssertPinned(double actual, double expected, string name) =>
             Assert.That(actual, Is.EqualTo(expected).Within(1e-12 * Math.Abs(expected)), name);
 
+        /// <summary>
+        /// The pressures minus their hydrostatic parts are the surface pressures at every node, node 0 at 150 m
+        /// MD included: both integrals start at the surface datum and follow the same TVD.
+        /// </summary>
+        private static void AssertSurfacePressures(SimulatorFlow flow, double pumpPressure, double wellheadPressure)
+        {
+            for (int i = 0; i < flow.StringPressure.Count; i++)
+            {
+                Assert.That(flow.StringPressure[i] - flow.HydrostaticStringPressure[i], Is.EqualTo(pumpPressure).Within(100.0), $"string at node {i}");
+                Assert.That(flow.AnnulusPressure[i] - flow.HydrostaticAnnulusPressure[i], Is.EqualTo(wellheadPressure).Within(100.0), $"annulus at node {i}");
+            }
+        }
+
         [Test]
         public void ProfilesWithGivenPvtParametersAreUnchanged()
         {
@@ -92,18 +106,19 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
             SimulatorFlow flow = CreateFlow(fluid, 2.5e7, 1e5);
             Assert.Multiple(() =>
             {
-                AssertPinned(flow.StringPressure[150], 84570832.1408501, "StringPressure at the bit");
-                AssertPinned(flow.StringDensity[150], 1319.9200809832537, "StringDensity at the bit");
-                AssertPinned(flow.StringTemperature[0], 304.7411443037971, "StringTemperature at the top");
-                AssertPinned(flow.StringTemperature[150], 450.05516230379897, "StringTemperature at the bit");
-                AssertPinned(flow.AnnulusPressure[150], 59214639.33049099, "AnnulusPressure at the bit");
-                AssertPinned(flow.AnnulusDensity[75], 1315.4347030300023, "AnnulusDensity at node 75");
-                AssertPinned(flow.AnnulusTemperature[150], 425.31401800000185, "AnnulusTemperature at the bit");
-                AssertPinned(flow.HydrostaticStringPressure[149], 34094605.523223706, "HydrostaticStringPressure at node 149");
-                AssertPinned(flow.HydrostaticAnnulusPressure[149], 33877260.02708285, "HydrostaticAnnulusPressure at node 149");
-                AssertPinned(flow.BuoyantWeightPerLength[10], 229.01781074405056, "BuoyantWeightPerLength at node 10");
-                AssertPinned(flow.AxialBuoyancyForceChangeOfDiameters[10], -65668.1087994865, "AxialBuoyancyForceChangeOfDiameters at node 10");
-                Assert.That(flow.dSigmaDx[10], Is.EqualTo(0.0), "dSigmaDx is computed before BuoyantWeightPerLength");
+                AssertPinned(flow.StringPressure[150], 59402536.693685085, "StringPressure at the bit");
+                AssertPinned(flow.StringDensity[150], 1327.3703036551044, "StringDensity at the bit");
+                AssertPinned(flow.StringTemperature[0], 308.48083766317211, "StringTemperature at the top");
+                AssertPinned(flow.StringTemperature[150], 382.28279237046371, "StringTemperature at the bit");
+                AssertPinned(flow.AnnulusPressure[150], 34301978.187087409, "AnnulusPressure at the bit");
+                AssertPinned(flow.AnnulusDensity[75], 1317.9832516734114, "AnnulusDensity at node 75");
+                AssertPinned(flow.AnnulusTemperature[150], 357.5416480666666, "AnnulusTemperature at the bit");
+                AssertPinned(flow.HydrostaticStringPressure[149], 34263315.341562331, "HydrostaticStringPressure at node 149");
+                AssertPinned(flow.HydrostaticAnnulusPressure[149], 34064136.61644543, "HydrostaticAnnulusPressure at node 149");
+                AssertPinned(flow.BuoyantWeightPerLength[10], 229.03957340512483, "BuoyantWeightPerLength at node 10");
+                AssertPinned(flow.AxialBuoyancyForceChangeOfDiameters[10], -70795.670044091079, "AxialBuoyancyForceChangeOfDiameters at node 10");
+                AssertPinned(flow.dSigmaDx[10], 227.5145380791356, "dSigmaDx at element 10");
+                AssertSurfacePressures(flow, 2.5e7, 1e5);
             });
         }
 
@@ -140,13 +155,14 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
             SimulatorFlow flow = CreateFlow(fluid, 1.2e7, 2e5);
             Assert.Multiple(() =>
             {
-                AssertPinned(flow.StringPressure[150], 59745401.905136295, "StringPressure at the bit");
-                AssertPinned(flow.StringDensity[150], 1070.1434756739575, "StringDensity at the bit");
-                AssertPinned(flow.StringTemperature[0], 293.85377989357386, "StringTemperature at the top");
-                AssertPinned(flow.AnnulusPressure[150], 47589399.90679805, "AnnulusPressure at the bit");
-                AssertPinned(flow.AnnulusDensity[75], 1053.4527466187237, "AnnulusDensity at node 75");
-                AssertPinned(flow.HydrostaticAnnulusPressure[149], 27131605.513442967, "HydrostaticAnnulusPressure at node 149");
-                AssertPinned(flow.BuoyantWeightPerLength[10], 238.23565934906543, "BuoyantWeightPerLength at node 10");
+                AssertPinned(flow.StringPressure[150], 39490315.993674859, "StringPressure at the bit");
+                AssertPinned(flow.StringDensity[150], 1062.6074303514552, "StringDensity at the bit");
+                AssertPinned(flow.StringTemperature[0], 297.59347325294885, "StringTemperature at the top");
+                AssertPinned(flow.AnnulusPressure[150], 27560841.804655991, "AnnulusPressure at the bit");
+                AssertPinned(flow.AnnulusDensity[75], 1054.6774795948186, "AnnulusDensity at node 75");
+                AssertPinned(flow.HydrostaticAnnulusPressure[149], 27250390.042158365, "HydrostaticAnnulusPressure at node 149");
+                AssertPinned(flow.BuoyantWeightPerLength[10], 238.24950908642728, "BuoyantWeightPerLength at node 10");
+                AssertSurfacePressures(flow, 1.2e7, 2e5);
             });
         }
     }

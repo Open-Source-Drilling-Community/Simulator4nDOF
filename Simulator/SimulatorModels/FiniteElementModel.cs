@@ -1081,7 +1081,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 {
                     // Populate the bit internal forces accordingly
                     bitInternalForces.ElasticAxialForce = elasticForceZ;
-                    bitInternalForces.ElasticTorque = elasticForcePhi;                               
+                    bitInternalForces.ElasticTorque = elasticForcePhi;
+                    // Net axial force of the string on the bit node, which the rock holds while the bit is not cutting
+                    bitInternalForces.AxialForceSum = sumForcesZ;
                     //  Calculate interaction forces on bit based on selected bit-rock model 
                     // and update the state accordingly                
                     bitRockModel.CalculateInteractionForce(state, in parameters, in bitInternalForces);
@@ -1099,11 +1101,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // Sets a boundary-condition like for the angular displacement                                                
                 double boundaryTorque = (i == 0) ? 
                     + torsionalStiffnessMid[0] * (state.TopDrive.AngularDisplacement - state.AngularDisplacement[0]) : 0;
-                sumTorque =  elasticForcePhi + boundaryTorque + torqueOnBit - frictionTorque - inertiaProportionalDampingTorsional[i] * rotationSpeed;                
+                // The torque on bit resists the rotation and the weight on bit the axial motion of the bit (both are zero
+                // at the other nodes); a mud motor gives the string the reaction of the torque it applies to the bit
+                sumTorque =  elasticForcePhi + boundaryTorque - torqueOnBit - frictionTorque - inertiaProportionalDampingTorsional[i] * rotationSpeed;
                 double boundaryAxial = (i == 0) ? 
                     + axialStiffnessMid[0] * (state.TopDrive.RelativeAxialPosition - state.ZDisplacement[0])
                     : 0;
-                sumForcesZ += boundaryAxial;                   
+                sumForcesZ += boundaryAxial - weightOnBit;
                 // Variables are generated locally to facilitate debugging only.          
                 angularAcceleration = sumTorque / torsionalLumpedInertia[i];      
                 xAcceleration = sumForcesX / (lateralLumpedMass[i] + addedLateralFluidMass[i]);

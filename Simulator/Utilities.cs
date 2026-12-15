@@ -299,7 +299,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             for (int i = 1; i < n - 1; i++)
                 secondDerivative[i] = (values[i + 1] - 2 * values[i] + values[i - 1]) / (dx * dx);
             secondDerivative[0] = secondDerivative[1];
-            secondDerivative[n - 1] = (-values[n - 1] + values[n - 2]) / (dx * dx);
+            // The last node takes the three-point value of its neighbour, as the first one does (exact for a quadratic)
+            secondDerivative[n - 1] = secondDerivative[n - 2];
             return secondDerivative;
         }
 

@@ -101,6 +101,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Temperature gradient at the current integration depth [K/m], updated each integration step.</summary>
         private double currentTemparetureGratient;
 
+        /// <summary>MD [m] and TVD [m] at the start of the current step of the pressure march.</summary>
+        private double stepStartMeasuredDepth;
+        private double stepStartVerticalDepth;
+
+        /// <summary>TVD change per metre of MD [-] over the current step of the pressure march.</summary>
+        private double verticalSlope;
+
+        /// <summary>Fluid densities at the surface datum [kg/m³], where the pressure march starts.</summary>
+        private double surfaceAnnulusDensity;
+        private double surfaceStringDensity;
+
         /// <summary>Drilling-fluid description (composition, PVT parameters, reference conditions).</summary>
         private DrillingFluidDescription drillingFluidDescription;
 
@@ -207,7 +218,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 drillingFluidDescription.ReferenceTemperature.GaussianValue.Mean,
                 wellheadPressure,
                 pumpPressure,
-                drillString.RelativeNodeDepth);
+                drillString.RelativeNodeDepth,
+                trajectory.InterpolatedVerticalDepthAtNode);
 
             // --- Compute initial buoyancy distribution ---
             UpdateBuoyancy(trajectory, drillString, useBuoyancyFactor);
@@ -218,26 +230,29 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         // -------------------------------------------------------------------------
 
         /// <summary>
-        /// Integrates the PVT ordinary differential equation (ODE) along the cumulative
-        /// depth profile to populate the annulus and drill-string pressure, density, and
-        /// temperature vectors.
+        /// Integrates the PVT ordinary differential equation (ODE) down the well to populate the annulus and
+        /// drill-string pressure, density, and temperature vectors at the nodes.
         /// <para>
-        /// Known issues, kept so that the mechanical results do not change until the static model is
-        /// corrected and validated: the integration runs along MD rather than TVD, and each step length lags
-        /// by one element. The TVD-based reference is <see cref="Hydraulics.Network.SteadyStateMarch.AtRest"/>.
+        /// The march starts at the surface datum (MD 0, TVD 0), with the wellhead pressure in the annulus and the
+        /// pump pressure in the string, and goes from node to node along MD. Over a step the TVD changes linearly
+        /// with MD, and the hydrostatic and geothermal gradients act per metre of TVD: d/ds = (dz/ds)·d/dz. Nodes at
+        /// or above the datum take the surface values. The TVD-based reference is
+        /// <see cref="Hydraulics.Network.SteadyStateMarch.AtRest"/>.
         /// </para>
         /// </summary>
         /// <param name="densityNullable">Reference fluid density at surface conditions [kg/m³].</param>
         /// <param name="temperatureNullable">Reference fluid temperature at surface conditions [K].</param>
         /// <param name="wellheadPressure">Annulus boundary condition at surface [Pa].</param>
         /// <param name="pumpPressure">Drill-string boundary condition at surface (pump pressure) [Pa].</param>
-        /// <param name="depthIntegrationProfile">Cumulative along-hole depth at each lumped-cell node [m].</param>
+        /// <param name="measuredDepth">MD of each lumped-cell node, increasing from the top of the string [m].</param>
+        /// <param name="verticalDepth">TVD of each lumped-cell node [m].</param>
         private void IntegratePressureProfile(
             double? densityNullable,
             double? temperatureNullable,
             double wellheadPressure,
             double pumpPressure,
-            List<double> depthIntegrationProfile)
+            List<double> measuredDepth,
+            Vector<double> verticalDepth)
         {
             // Guard: all PVT coefficients and reference conditions must be provided
             if (
@@ -249,32 +264,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             }
             else
             {
-                double currentDepth = 0;
-
                 // Runge-Kutta-Fehlberg 4(5) solver for the pressure/density/temperature ODE
                 RKF45 odeSolver = new RKF45(ΔxRef: 10);
 
 
-                // --- Compute surface (node 0) reference conditions ---
+                // --- Compute surface (datum) reference conditions ---
                 double referenceTemperature = (double) temperatureNullable;
                 double referencePressure    = wellheadPressure;
 
                 // Evaluate density at surface using the PVT polynomial:  ρ = A + B·T + (C + D·T)·P + (E + F·T)·P²
                 double referenceDensity = pvt.Density(referencePressure, referenceTemperature);
 
-                // --- Set annulus initial conditions at node 0 ---
+                // --- Set annulus initial conditions at the datum, TVD 0 ---
                 double annulusDensity;
                 double annulusTemperature;
                 double annulusPressure;
 
-                (GeothermalData, GeothermalData)? bounds = GetGeothermalDataBounds(depthIntegrationProfile[0]);
+                (GeothermalData, GeothermalData)? bounds = GetGeothermalDataBounds(0.0);
 
                 if (bounds != null)
                 {
                     // Derive the initial annulus temperature from the geothermal profile via linear interpolation
                     var (lowerGeothermalData, upperGeothermalData) = bounds.Value;
-                    double lowerDepth       = lowerGeothermalData.VerticalDepth ?? currentDepth;
-                    double upperDepth       = upperGeothermalData.VerticalDepth ?? currentDepth;
+                    double lowerDepth       = lowerGeothermalData.VerticalDepth ?? 0.0;
+                    double upperDepth       = upperGeothermalData.VerticalDepth ?? 0.0;
                     double lowerTemperature = lowerGeothermalData.Temperature   ?? referenceTemperature;
                     double upperTemperature = upperGeothermalData.Temperature   ?? referenceTemperature;
                     double localGradient    = (upperDepth != lowerDepth)
@@ -282,7 +295,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                         : (lowerGeothermalData.TemperatureGradient ?? 0.03);
                     double tempAtZero       = lowerTemperature - lowerDepth * localGradient;
 
-                    annulusTemperature = localGradient * currentDepth + tempAtZero;
+                    annulusTemperature = tempAtZero;
                     annulusPressure    = referencePressure;
                     annulusDensity     = pvt.Density(annulusPressure, annulusTemperature);
                 }
@@ -308,36 +321,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 XVectorStringVariables[1] = pumpPressure;
                 XVectorStringVariables[2] = drillStringTemperature;
 
-                // Store node-0 values in the public state vectors
-                AnnulusDensity[0]     = annulusDensity;
-                AnnulusTemperature[0] = annulusTemperature;
-                AnnulusPressure[0]    = annulusPressure;
+                // The densities at the datum start the hydrostatic integral of UpdateBuoyancy
+                surfaceAnnulusDensity = annulusDensity;
+                surfaceStringDensity  = annulusDensity;
 
-                StringDensity[0]     = annulusDensity;
-                StringTemperature[0] = drillStringTemperature;
-                StringPressure[0]    = pumpPressure;
-
-                // --- Integrate from node 1 to the last node using the RKF45 solver ---
-                double dX;
-                for (int i = 1; i < depthIntegrationProfile.Count; i++)
+                // --- March from the datum to each node using the RKF45 solver ---
+                double previousMeasuredDepth = 0.0;
+                double previousVerticalDepth = 0.0;
+                for (int i = 0; i < measuredDepth.Count; i++)
                 {
-                    // Step size equals the length of the previous element
-                    dX = i > 1
-                        ? depthIntegrationProfile[i - 1] - depthIntegrationProfile[i - 2]
-                        : depthIntegrationProfile[0];
-                    currentDepth = depthIntegrationProfile[i - 1];
+                    // Step from the previous node, or from the datum for the first node below it
+                    double step = measuredDepth[i] - previousMeasuredDepth;
+                    if (step > 0)
+                    {
+                        stepStartMeasuredDepth = previousMeasuredDepth;
+                        stepStartVerticalDepth = previousVerticalDepth;
+                        verticalSlope = (verticalDepth[i] - previousVerticalDepth) / step;
 
-                    // Update the temperature gradient from the geothermal profile at the current depth
-                    currentTemparetureGratient = EstimateTemperatureGradient(currentDepth);
+                        // Advance the annulus and the drill-string states one step
+                        XVectorAnnulusVariables = odeSolver.Solve(XVectorAnnulusVariables, PVTOrdinaryDifferentialEquation, previousMeasuredDepth, step);
+                        XVectorStringVariables = odeSolver.Solve(XVectorStringVariables, PVTOrdinaryDifferentialEquation, previousMeasuredDepth, step);
 
-                    // Advance the annulus state one step
-                    XVectorAnnulusVariables = odeSolver.Solve(XVectorAnnulusVariables, PVTOrdinaryDifferentialEquation, currentDepth, dX);
+                        previousMeasuredDepth = measuredDepth[i];
+                        previousVerticalDepth = verticalDepth[i];
+                    }
                     AnnulusDensity[i]     = XVectorAnnulusVariables[0];
                     AnnulusPressure[i]    = XVectorAnnulusVariables[1];
                     AnnulusTemperature[i] = XVectorAnnulusVariables[2];
 
-                    // Advance the drill-string state one step
-                    XVectorStringVariables = odeSolver.Solve(XVectorStringVariables, PVTOrdinaryDifferentialEquation, currentDepth, dX);
                     StringDensity[i]     = XVectorStringVariables[0];
                     StringPressure[i]    = XVectorStringVariables[1];
                     StringTemperature[i] = XVectorStringVariables[2];
@@ -431,30 +442,35 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
 
         /// <summary>
         /// Defines the right-hand side of the PVT ODE system used to propagate
-        /// density, pressure, and temperature with depth.
+        /// density, pressure, and temperature along MD over one step of the march.
         /// <para>
         /// The state vector is <c>X = [ρ, P, T]</c>. The system is derived from:
         /// <list type="bullet">
         ///   <item>The hydrostatic pressure equation: dP/dz = ρ·g</item>
-        ///   <item>The geothermal temperature gradient: dT/dz = γ</item>
+        ///   <item>The geothermal temperature gradient: dT/dz = γ(z)</item>
         ///   <item>The PVT polynomial: ρ = A + B·T + (C + D·T)·P + (E + F·T)·P²</item>
         /// </list>
-        /// Differentiating the PVT law along the depth gives dρ/dz = (∂ρ/∂P)·dP/dz + (∂ρ/∂T)·dT/dz.
+        /// Differentiating the PVT law along the depth gives dρ/dz = (∂ρ/∂P)·dP/dz + (∂ρ/∂T)·dT/dz. Along MD, each
+        /// derivative is multiplied by the slope dz/ds of the step.
         /// </para>
         /// </summary>
-        /// <param name="xStep">Current depth coordinate passed by the ODE solver [m] (not used explicitly here).</param>
+        /// <param name="measuredDepth">MD passed by the ODE solver [m], within the current step.</param>
         /// <param name="Xinputs">State vector [ρ (kg/m³), P (Pa), T (K)].</param>
-        /// <returns>Derivatives vector [dρ/dz, dP/dz, dT/dz].</returns>
-        private Vector<double> PVTOrdinaryDifferentialEquation(double xStep, Vector<double> Xinputs)
+        /// <returns>Derivatives vector [dρ/ds, dP/ds, dT/ds].</returns>
+        private Vector<double> PVTOrdinaryDifferentialEquation(double measuredDepth, Vector<double> Xinputs)
         {
             // State:  Xinputs = [density, pressure, temperature]
             // ∂ρ/∂P = (C + D·T) + 2·(E + F·T)·P  and  ∂ρ/∂T = B + D·P + F·P²
             LiquidPvtState pvtState = pvt.Evaluate(Xinputs[1], Xinputs[2]);
 
-            // d(P)/dz = ρ·g
-            double pressureGradient = Constants.GravitationalAcceleration * Xinputs[0];
-            // d(T)/dz = γ  (current geothermal gradient)
-            double temperatureGradient = currentTemparetureGratient;
+            // Geothermal gradient at the vertical depth of this point of the step
+            double verticalDepth = stepStartVerticalDepth + verticalSlope * (measuredDepth - stepStartMeasuredDepth);
+            currentTemparetureGratient = EstimateTemperatureGradient(verticalDepth);
+
+            // d(P)/ds = ρ·g·dz/ds
+            double pressureGradient = Constants.GravitationalAcceleration * Xinputs[0] * verticalSlope;
+            // d(T)/ds = γ·dz/ds
+            double temperatureGradient = currentTemparetureGratient * verticalSlope;
 
             Vector<double> derivatives = Vector<double>.Build.Dense(3);
             derivatives[0] = pvtState.DensityPressureDerivative * pressureGradient + pvtState.DensityTemperatureDerivative * temperatureGradient;
@@ -508,24 +524,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             double buoyancyFactor;
             double toolJointElementOuterArea;
             double toolJointElementInnerArea;
-            double depth;
             double MassPerLength;
             double interpolatedTheta;
 
-            // Prepend a zero depth so that the trapezoidal integral starts from the surface
-            Vector<double> extendedDepth = ExtendVectorStart(0, trajectory.InterpolatedVerticalDepthAtNode);
             int numberOfElements = drillString.ElementLength.Count;
-            // --- Pass 1: integrate hydrostatic pressures using the trapezoidal rule ---
-            for (int i = 1; i < numberOfElements; i++)
+            // --- Pass 1: integrate hydrostatic pressures using the trapezoidal rule on TVD ---
+            //  The integral starts at the surface datum (TVD 0) as the pressure march does, so that the pressures
+            // minus their hydrostatic parts are the surface pressures. Nodes at or above the datum have no column
+            // above them, as in the march
+            double previousVerticalDepth = 0.0;
+            double previousStringDensity  = surfaceStringDensity;
+            double previousAnnulusDensity = surfaceAnnulusDensity;
+            for (int i = 0; i <= numberOfElements; i++)
             {
-                depth = i == 0 ? 0 : trajectory.InterpolatedVerticalDepthAtNode[i - 1];
+                double verticalDepth = drillString.RelativeNodeDepth[i] > 0 ? trajectory.InterpolatedVerticalDepthAtNode[i] : 0.0;
 
                 // Trapezoidal increment: ΔP = 0.5 · g · (ρ_i + ρ_{i-1}) · Δz
-                tempStringPressure  += 0.5 * Constants.GravitationalAcceleration * (StringDensity[i]  + StringDensity[i - 1])  * (extendedDepth[i] - extendedDepth[i - 1]);
-                tempAnnulusPressure += 0.5 * Constants.GravitationalAcceleration * (AnnulusDensity[i] + AnnulusDensity[i - 1]) * (extendedDepth[i] - extendedDepth[i - 1]);
+                tempStringPressure  += 0.5 * Constants.GravitationalAcceleration * (StringDensity[i]  + previousStringDensity)  * (verticalDepth - previousVerticalDepth);
+                tempAnnulusPressure += 0.5 * Constants.GravitationalAcceleration * (AnnulusDensity[i] + previousAnnulusDensity) * (verticalDepth - previousVerticalDepth);
 
                 HydrostaticStringPressure[i]  = tempStringPressure;
                 HydrostaticAnnulusPressure[i] = tempAnnulusPressure;
+                previousVerticalDepth  = verticalDepth;
+                previousStringDensity  = StringDensity[i];
+                previousAnnulusDensity = AnnulusDensity[i];
             }
 
             // --- Pass 2: compute buoyant weight and area-change buoyancy forces ---
@@ -539,9 +561,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 // Inclination angle at the center of current element. Note that InterpolatedTheta is a node-
                 //related variable
                 interpolatedTheta = 0.5 * (trajectory.InterpolatedThetaAtNode[i] + trajectory.InterpolatedThetaAtNode[i + 1]);
-
-                // Axial tension gradient: dσ/dx = w_b · cos(θ)
-                dSigmaDx[i] = BuoyantWeightPerLength[i] * Math.Cos(interpolatedTheta);
 
                 if (useBuoyancyFactor)
                 {
@@ -596,6 +615,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                     AxialBuoyancyForceChangeOfDiameters[i]  = 0;
                     NormalBuoyancyForceChangeOfDiameters[i] = 0;
                 }
+
+                // Axial tension gradient: dσ/dx = w_b · cos(θ), from the buoyant weight of this element just computed
+                dSigmaDx[i] = BuoyantWeightPerLength[i] * Math.Cos(interpolatedTheta);
             }
         }
     }
