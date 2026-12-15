@@ -35,6 +35,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         public double OuterLoopTimeStep;
         public double InnerLoopTimeStep;
         public int InnerLoopIterations;
+        /// <summary>
+        /// [s] Suggested largest inner-loop time step for a stable explicit integration (see EstimateStableTimeStep).
+        /// It is a suggestion only: InnerLoopTimeStep is not changed by it.
+        /// </summary>
+        public double SuggestedInnerLoopTimeStep;
         public double dxl;
         public double dtl;
         public SolverType SolverType {get; set;}
@@ -91,11 +96,55 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             OuterLoopTimeStep = configuration.TimeStep; // time step of outer loop, which updates the distributed cells and calculates the bit forces
             InnerLoopIterations = (int)Math.Max(Math.Ceiling(configuration.TimeStep / dtTemp), Math.Ceiling(configuration.TimeStep / dtl)); // number of iterations in the inner loop
             InnerLoopTimeStep = configuration.TimeStep / InnerLoopIterations; // time step of inner loop      
+            SuggestedInnerLoopTimeStep = EstimateStableTimeStep(Drillstring);
             UseMudMotor = configuration.UseMudMotor;
             MovingDrillstring = configuration.MovingDrillstring;
             UseBuoyancyFactor = configuration.UseBuoyancyFactor;
             UsePipeMovementReconstruction = configuration.UsePipeMovementReconstruction;
             SolverType = configuration.SolverType;
+        }
+
+        /// <summary>
+        /// Estimates the largest stable time step 2/ω_max of the explicit (Verlet) integration of the lumped string.
+        /// ω_max is bounded with the Gershgorin theorem on the lumped lateral, axial and torsional systems:
+        /// ω² ≤ 2·Σk/m at each node, with the stiffnesses k of the elements on either side and half their masses.
+        /// It ignores the fluid added mass and the tension and pressure stiffnesses, and the bound overestimates
+        /// ω_max by up to √2, so the estimate is approximate: a time step above it may diverge.
+        /// </summary>
+        /// <param name="drillString">The discretized drill string.</param>
+        /// <returns>[s] The suggested inner-loop time step.</returns>
+        public static double EstimateStableTimeStep(SimulatorDrillString drillString)
+        {
+            static double MaximumSquaredFrequency(int elements, Func<int, double> stiffness, Func<int, double> mass)
+            {
+                double[] nodeStiffness = new double[elements + 1];
+                double[] nodeMass = new double[elements + 1];
+                for (int e = 0; e < elements; e++)
+                {
+                    double k = stiffness(e), m = 0.5 * mass(e);
+                    nodeStiffness[e] += k;
+                    nodeStiffness[e + 1] += k;
+                    nodeMass[e] += m;
+                    nodeMass[e + 1] += m;
+                }
+                double maximum = 0;
+                for (int i = 0; i <= elements; i++)
+                    if (nodeMass[i] > 0)
+                        maximum = Math.Max(maximum, 2.0 * nodeStiffness[i] / nodeMass[i]);
+                return maximum;
+            }
+            var d = drillString;
+            double lateral = MaximumSquaredFrequency(d.ElementLength.Count,
+                e => SimulatorModels.LumpedElementModel.LateralBendingStiffness(d.ElementYoungModuli[e], d.ElementSecondMomentOfArea[e], d.ElementLength[e]),
+                e => d.ElementDensity[e] * d.ElementArea[e] * d.ElementLength[e]);
+            double axial = MaximumSquaredFrequency(d.AxialElementLength.Count,
+                e => d.AxialElementYoungModuli[e] * d.AxialElementArea[e] / d.AxialElementLength[e],
+                e => d.AxialElementDensity[e] * d.AxialElementArea[e] * d.AxialElementLength[e]);
+            double torsional = MaximumSquaredFrequency(d.AxialElementLength.Count,
+                e => d.AxialElementShearModuli[e] * d.AxialElementPolarInertia[e] / d.AxialElementLength[e],
+                e => d.AxialElementDensity[e] * d.AxialElementPolarInertia[e] * d.AxialElementLength[e]);
+            double maximumSquaredFrequency = Math.Max(lateral, Math.Max(axial, torsional));
+            return maximumSquaredFrequency > 0 ? 2.0 / Math.Sqrt(maximumSquaredFrequency) : double.PositiveInfinity;
         }
 
         /// <summary>

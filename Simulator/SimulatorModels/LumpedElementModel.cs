@@ -346,14 +346,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 addedLateralFluidMass[i + 1] += addedFluidMass;
                 nodeEccentricity[i] += eccentricity;
                 nodeEccentricity[i + 1] += eccentricity;
-                secondMomentOfArea[i] += 0.5 * parameters.Drillstring.ElementPolarInertia[i];
-                secondMomentOfArea[i + 1] += 0.5 * parameters.Drillstring.ElementPolarInertia[i];
+                secondMomentOfArea[i] += 0.5 * parameters.Drillstring.ElementSecondMomentOfArea[i];
+                secondMomentOfArea[i + 1] += 0.5 * parameters.Drillstring.ElementSecondMomentOfArea[i];
                 // ---------- Damping -----------
                 massProportionalDampingLateral[i] += parameters.Drillstring.MassProportionalLateral * lateralMass;
                 massProportionalDampingLateral[i + 1] += parameters.Drillstring.MassProportionalLateral * lateralMass;
                 // ---------- Lateral Stiffness -----------
-                double lateralStiffness = Math.PI * Math.PI * Math.PI * Math.PI * parameters.Drillstring.ElementYoungModuli[i] * parameters.Drillstring.ElementSecondMomentOfArea[i]
-                            / (2.0 * parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i]);
+                double lateralStiffness = LateralBendingStiffness(parameters.Drillstring.ElementYoungModuli[i], parameters.Drillstring.ElementSecondMomentOfArea[i],
+                            parameters.Drillstring.ElementLength[i]);
                 lateralGeometricStiffnessCoefficient[i] = lateralAxialInducedStiffness;
                 lateralPressureInducedStiffness[i] = (lateralExternalPressureStiffness - lateralInternalPressureStiffness) * lateralAxialInducedStiffness;
                 lateralStiffnessLeft[i + 1] = - lateralStiffness;
@@ -441,6 +441,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             lateralInverseStiffnessTimesMass = CalculateLateralInverseStiffnessTimesMass();
         }
         /// <summary>
+        /// Bending stiffness k_b = π⁴·E·I/(2·L³) [N/m] that couples the lateral displacements of the two nodes of a
+        /// lateral element of length L. It is the stiffness of the half-sine mode u = U·sin(πz/L), whose strain
+        /// energy is E·I·π⁴·U²/(4·L³).
+        /// </summary>
+        /// <param name="youngModulus">Young's modulus E [Pa].</param>
+        /// <param name="secondMomentOfArea">Second moment of area I [m⁴].</param>
+        /// <param name="length">Element length L [m].</param>
+        /// <returns>The bending stiffness of the element [N/m].</returns>
+        public static double LateralBendingStiffness(double youngModulus, double secondMomentOfArea, double length) =>
+            Math.PI * Math.PI * Math.PI * Math.PI * youngModulus * secondMomentOfArea / (2.0 * length * length * length);
+        /// <summary>
         /// Computes the bending moments at each interior node using the half-sine mode-shape
         /// hypothesis: <c>M = E·I·(d²u/dz²)</c>, where the curvature is approximated as
         /// <c>d²u/dz² = -u·π²/L²</c>.
@@ -462,10 +473,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 d2Ydz2 = - state.YDisplacement[i] * Math.PI * Math.PI * invElementLengthSquared;
                 //Calcualte the bending moments using the central difference scheme
                 momentX = simulationParameters.Drillstring.ElementYoungModuli[i]
-                         * simulationParameters.Drillstring.ElementPolarInertia[i]
+                         * simulationParameters.Drillstring.ElementSecondMomentOfArea[i]
                          * d2Xdz2; // Bending moment x-component
                 momentY = simulationParameters.Drillstring.ElementYoungModuli[i]
-                         * simulationParameters.Drillstring.ElementPolarInertia[i]
+                         * simulationParameters.Drillstring.ElementSecondMomentOfArea[i]
                          * d2Ydz2; //
                 state.BendingMomentX[i] =  momentX;
                 state.BendingMomentY[i] =  momentY;
@@ -542,8 +553,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 isFirst = i == 0;
                 // Normal force components in Frenet-Serret coordinate system
                 InertiaTimesYoungModulus = isFirst ?
-                                parameters.Drillstring.ElementYoungModuli[0] * (2.0 * parameters.Drillstring.ElementPolarInertia[0]) :
-                                parameters.Drillstring.ElementYoungModuli[i - 1] * (2.0 *parameters.Drillstring.ElementPolarInertia[i - 1]);
+                                parameters.Drillstring.ElementYoungModuli[0] * parameters.Drillstring.ElementSecondMomentOfArea[0] :
+                                parameters.Drillstring.ElementYoungModuli[i - 1] * parameters.Drillstring.ElementSecondMomentOfArea[i - 1];
                 binormalForce = parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.bz[i]
                                 + parameters.Trajectory.Curvature[i] * torqueDerivative[i]
                                 + parameters.Trajectory.CurvatureDerivative[i] * torque[i]

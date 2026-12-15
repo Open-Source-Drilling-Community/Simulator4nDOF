@@ -73493,6 +73493,9 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
         [System.Text.Json.Serialization.JsonPropertyName("MinimumAxialElementLength")]
         public double MinimumAxialElementLength { get; set; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("MinimumElementLength")]
+        public double MinimumElementLength { get; set; }
+
         [System.Text.Json.Serialization.JsonPropertyName("HydraulicCouplingMode")]
         [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicCouplingMode>))]
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; }

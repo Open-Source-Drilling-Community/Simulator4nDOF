@@ -514,6 +514,10 @@
             "type": "number",
             "format": "double"
           },
+          "MinimumElementLength": {
+            "type": "number",
+            "format": "double"
+          },
           "HydraulicCouplingMode": {
             "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode"
           },

@@ -1137,6 +1137,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 FluidDensity = resolvedContext.FluidDensity,                       // [kg/m3] Density of drilling mud
                 ElementLength = simulation.Config.LengthBetweenLumpedElements,
                 MinimumAxialElementLength = simulation.Config.MinimumAxialElementLength,
+                MinimumElementLength = simulation.Config.MinimumElementLength,
                 CoulombKineticFriction = simulation.Config.CoulombKineticFriction,
                 CoulombStaticFriction = simulation.Config.CoulombStaticFriction,
                 UseHeave = simulation.Config.UseHeave,
@@ -1324,6 +1325,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 return false;
 
             var parameters = new SimulationParameters(configuration: config);
+            if (parameters.InnerLoopTimeStep > parameters.SuggestedInnerLoopTimeStep)
+                _logger.LogWarning("The inner time step {InnerTimeStep:G3} s is above the suggested stable time step {SuggestedTimeStep:G3} s: the simulation may diverge. "
+                    + "A larger minimum element length gives a larger stable time step.", parameters.InnerLoopTimeStep, parameters.SuggestedInnerLoopTimeStep);
             var solver = new Solver(parameters, in config);
             simulation.Results = new Results { Scalars = new Scalars() };
 
