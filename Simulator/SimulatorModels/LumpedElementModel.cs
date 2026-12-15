@@ -1104,6 +1104,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                     // Populate the bit internal forces accordingly
                     bitInternalForces.ElasticAxialForce = elasticForceZ;
                     bitInternalForces.ElasticTorque = elasticForcePhi;
+                    // Net axial force of the string on the bit node, which the rock holds while the bit is not cutting
+                    bitInternalForces.AxialForceSum = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j];
                     //  Calculate interaction forces on bit based on selected bit-rock model
                     // and update the state accordingly
                     bitRockModel.CalculateInteractionForce(state, in parameters, in bitInternalForces);
@@ -1121,7 +1123,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                     + axialStiffnessMid[0] * (state.TopDrive.RelativeAxialPosition - state.ZDisplacement[0])
                     + stiffnessProportionalAxial * axialStiffnessMid[0] * (state.TopDrive.AxialVelocity - state.ZVelocity[0])
                     : 0;
-                double sumForcesZ = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j] + boundaryAxial;
+                // The weight on bit, the axial reaction of the rock, acts on the bit node only
+                double weightOnBit = (j == numberOfAxialNodes - 1) ? state.WeightOnBit : 0.0;
+                double sumForcesZ = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j] + boundaryAxial - weightOnBit;
                 state.AngularAcceleration[j] = sumTorque / torsionalLumpedInertia[j];
                 state.ZAcceleration[j] = sumForcesZ / axialLumpedMass[j];
                 if (double.IsNaN(state.ZAcceleration[j]) || double.IsNaN(state.AngularAcceleration[j]))

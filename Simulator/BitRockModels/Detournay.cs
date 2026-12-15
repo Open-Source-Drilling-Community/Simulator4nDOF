@@ -43,17 +43,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels
         /// [-] Number of blades of the PDC bit (Detournay model)
         /// </summary>
         private readonly double N = 5;                
+        /// <summary>
+        /// [m/s] Axial velocity of the bit above which it moves into the rock and the contact force is fully mobilized
+        /// </summary>
+        private const double PenetrationVelocityThreshold = 1e-4;
 
         private double torqueOnBit;
         private double weightOnBit;
-        private double tangentialVelocity;
+        private double bitAngularVelocity;
         private double bitStrain;
 
         private double previousDepthOfCut;
         private double diffDepthOfCut;
         private double lastElement;
         private double maxValue;
-        private double epsilon;
        
         private double d;
         private double reg;
@@ -82,26 +85,35 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels
 
         public void CalculateInteractionForce(State state, in SimulationParameters parameters, in BitInternalForces bitInternalForces)
         {
-            tangentialVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1] / parameters.Drillstring.BitRadius; // Convert bit linear velocity to angular velocity using bit radius 
+            bitAngularVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1]; // [rad/s] Angular velocity of the bit
             bitStrain = (state.ZDisplacement[state.ZDisplacement.Count - 1] - state.ZDisplacement[state.ZDisplacement.Count - 2]) / parameters.Drillstring.AxialElementLength[parameters.Drillstring.AxialElementLength.Count - 1]; // The last axial-torsional element corresponds to the bit
             if (state.BitOnBotton)
             {
                 lastElement = state.DepthOfCut[state.DepthOfCut.Count - 1]; // Get the last element of l
                 maxValue = Math.Max(lastElement, 0); // Compute max(l(end), 0)
                 d = N * maxValue; // Compute d
-                epsilon = 2 * Math.PI * 0.2;  // regularization term to avoid numerical issues at zero bit velocity
-                cuttingWeightOnBit = d * parameters.Drillstring.BitRadius * zeta * epsilon;   // Cutting component of weight on bit
-                cuttingTorque = d * Math.Pow(parameters.Drillstring.BitRadius, 2) * epsilon / 2.0 * Math.Pow(reg, 2); // Cutting component of bit torque
+                // Regularized sign of the bit rotation, smooth below 2π·0.2 rad/s
+                double regularization = 2 * Math.PI * 0.2;
+                reg = bitAngularVelocity / Math.Sqrt(Math.Pow(bitAngularVelocity, 2) + Math.Pow(regularization, 2));
+                // Cutting components (Detournay): W_c = ζ·ε·a·d and T_c = ε·a²·d/2, with ε the intrinsic specific
+                // energy of the rock (RockStrength), a the bit radius and d the depth of cut per revolution
+                cuttingWeightOnBit = d * parameters.Drillstring.BitRadius * zeta * RockStrength;
+                cuttingTorque = d * Math.Pow(parameters.Drillstring.BitRadius, 2) * RockStrength / 2.0 * reg;
                 // Bit - rock interaction parameters
-                WeightOnBitFrictionComponent = parameters.Drillstring.BitRadius * l * sigma;                             // [N] Frictional component of weight on bit(Detournay model)
+                //  Contact (wear flat) component, fully mobilized at a·l·σ while the bit moves into the rock. Otherwise it
+                // is a reaction: it holds the part of the string's net push that the cutting does not, up to a·l·σ, so that a
+                // bit pressed less than that stays where it is, and a bit that is not pressed is not pushed off bottom
+                double fullContactWeight = parameters.Drillstring.BitRadius * l * sigma;
+                WeightOnBitFrictionComponent = state.ZVelocity[state.ZVelocity.Count - 1] > PenetrationVelocityThreshold
+                    ? fullContactWeight
+                    : Math.Min(fullContactWeight, Math.Max(bitInternalForces.AxialForceSum - cuttingWeightOnBit, 0.0));  // [N] Frictional component of weight on bit(Detournay model)
                 TorqueFrictionComponent = gamma * Mu * parameters.Drillstring.BitRadius / 2 * WeightOnBitFrictionComponent;                   // [N.m] Frictional component of torque on bit(Detournay model)
                 weightOnBitFriction = WeightOnBitFrictionComponent * ga;
             
-                reg = tangentialVelocity / Math.Sqrt(Math.Pow(tangentialVelocity, 2) + Math.Pow(epsilon, 2));
-                torqueFriction = 0.5 * (1 + Math.Exp(-Mu * tangentialVelocity / (2.0 * Math.PI))) * TorqueFrictionComponent * ga;
+                torqueFriction = 0.5 * (1 + Math.Exp(-Mu * bitAngularVelocity / (2.0 * Math.PI))) * TorqueFrictionComponent * ga;
                 
                 double totalBitTorque = bitInternalForces.ElasticTorque - cuttingTorque - torqueFriction;                
-                totalBitTorque = (tangentialVelocity < 0.1) ? Math.Min(totalBitTorque, 0) : 0;              
+                totalBitTorque = (bitAngularVelocity < 0.1) ? Math.Min(totalBitTorque, 0) : 0;              
 
                 double totalWeightOnBit = bitInternalForces.ElasticAxialForce - cuttingWeightOnBit - weightOnBitFriction;
                 totalWeightOnBit = (Math.Abs(totalBitTorque) > 1e-3) ? totalWeightOnBit : 0;
@@ -109,7 +121,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels
                 // Calculate torque on bit and weight on bit
                 torqueOnBit = cuttingTorque + torqueFriction + totalBitTorque;
                 weightOnBit = cuttingWeightOnBit + weightOnBitFriction + totalWeightOnBit;
-                double constant = Math.Max(tangentialVelocity, 0) * N / (2 * Math.PI/parameters.dxl);
+                // Depth of cut of each blade: l_t + (ω·N/2π)·l_x = V on x ∈ [0, 1] (one blade passage), upwind in x with
+                // cells of width dxl, so the advection speed per cell is ω·N/(2π·dxl)
+                double constant = Math.Max(bitAngularVelocity, 0) * N / (2 * Math.PI * parameters.dxl);
                 for (int i = 0; i < state.DepthOfCut.Count; i++)
                 {
                     previousDepthOfCut = i == 0 ? 0:state.DepthOfCut[i-1];

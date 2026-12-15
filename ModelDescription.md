@@ -94,7 +94,7 @@ $$
 ### 2.3 Axial and torsional motion
 
 $$
-m_j\ddot z_j=k_{j-1}(z_{j-1}-z_j)+k_j(z_{j+1}-z_j)+b_z\left[k_{j-1}(\dot z_{j-1}-\dot z_j)+k_j(\dot z_{j+1}-\dot z_j)\right]-a_zm_j\dot z_j+F^\mu_{z,j}+\delta_{j0}F_{td}
+m_j\ddot z_j=k_{j-1}(z_{j-1}-z_j)+k_j(z_{j+1}-z_j)+b_z\left[k_{j-1}(\dot z_{j-1}-\dot z_j)+k_j(\dot z_{j+1}-\dot z_j)\right]-a_zm_j\dot z_j+F^\mu_{z,j}+\delta_{j0}F_{td}-\delta_{j,N_a-1}W_{bit}
 $$
 
 $$
@@ -112,7 +112,8 @@ $$
 - $I_{td}=2900$ kg·m² is the inertia of the top drive, and $\Gamma_m$ the motor torque from the controller (section 2.8).
 - $F^\mu_{z,j}$ and $\Gamma^\mu_j$ are the wall friction of the lateral nodes, as consistent loads (section 2.6).
 - $\Gamma_{bit}\ge0$ is the torque on bit of the bit–rock model (section 2.7), which resists the forward rotation. With the optional mud motor it is the motor torque, whose reaction acts on the string.
-- The axial equation contains no gravity, no fluid pressure and no weight on bit. $z$ is a perturbation about the static state, and the bit end is axially free. Weight and buoyancy act through the static tension of the lateral model (section 2.5).
+- $W_{bit}$ is the weight on bit of the bit–rock model (section 2.7), the axial reaction of the rock on the bit; it is zero off bottom.
+- The axial equation contains no gravity and no fluid pressure. $z$ is a perturbation about the static state. Weight and buoyancy act through the static tension of the lateral model (section 2.5).
 
 ### 2.4 Lateral motion
 
@@ -268,25 +269,29 @@ $$
 
 ### 2.7 Bit–rock interaction
 
-**Detournay-type model** (default, `BitRockModels/Detournay.cs`). It applies only while the bit is on bottom, that is, while it is deeper than the deepest point reached so far. The hole depth follows the bit, so the rate of penetration is set by the motion of the top of the string. With bit radius $R$ and $\tilde\Omega=\omega_{bit}/R$:
+**Detournay-type model** (default, `BitRockModels/Detournay.cs`). It applies only while the bit is on bottom, that is, while it is within `BitOnBottomTolerance` (1 mm) of the deepest point reached so far. The hole depth follows the bit. With bit radius $R$, bit angular velocity $\omega$, intrinsic specific energy $\epsilon$ (`RockStrengthEpsilon`, 100 MPa) and the regularised sign $s(\omega)=\omega/\sqrt{\omega^2+\omega_r^2}$, $\omega_r=2\pi\cdot0.2$ rad/s:
 
 $$
-d=N\max(l_4,0),\qquad W_c=\zeta\epsilon Rd,\qquad \Gamma_c=\tfrac12\epsilon R^2d\left(\frac{\tilde\Omega}{\sqrt{\tilde\Omega^2+\epsilon^2}}\right)^2,\qquad
-W_f=Rl\sigma,\qquad \Gamma_f=\tfrac12\left(1+e^{-\mu\tilde\Omega/2\pi}\right)\gamma\mu\frac R2W_f
+d=N\max(l_4,0),\qquad W_c=\zeta\epsilon Rd,\qquad \Gamma_c=\tfrac12\epsilon R^2d\,s(\omega),\qquad
+\Gamma_f=\tfrac12\left(1+e^{-\mu\omega/2\pi}\right)\gamma\mu\frac R2W_f
 $$
 
 $$
-\mathrm{TOB}=\begin{cases}\min\left(\Gamma^{el}_{bit},\ \Gamma_c+\Gamma_f\right), & \tilde\Omega<0.1\quad\text{(the bit holds while the elastic torque is below the resistance)}\\ \Gamma_c+\Gamma_f, & \text{otherwise}\end{cases}
+W_f=\begin{cases}Rl\sigma, & \dot z_{bit}>10^{-4}\ \text{m/s}\quad\text{(the bit moves into the rock: the wear flats slide)}\\ \min\left(Rl\sigma,\ \max\left(F_{bit}-W_c,0\right)\right), & \text{otherwise}\end{cases}
+$$
+
+$$
+\mathrm{TOB}=\begin{cases}\min\left(\Gamma^{el}_{bit},\ \Gamma_c+\Gamma_f\right), & \omega<0.1\quad\text{(the bit holds while the elastic torque is below the resistance)}\\ \Gamma_c+\Gamma_f, & \text{otherwise}\end{cases}
 \qquad \mathrm{WOB}=W_c+W_f
 $$
 
-- **Constants:** $N=5$ blades, wear-flat length $l=5$ mm, contact stress $\sigma=60$ MPa, $\mu=0.9$, $\zeta=0.8$, $\gamma=1$, and the regularisation $\epsilon=2\pi\cdot0.2$.
-- **Balance of the terms.** For an 8½-in bit, $W_f\approx32$ kN while $W_c$ is about $10^{-4}$ N per mm of depth of cut. With these constants the model is in effect a friction model.
-- **WOB** (plus the elastic excess while the bit is held) is an output: no axial force acts on the bit (section 2.3).
-- **Depth of cut.** It is carried by five transport cells, with $l_{-1}=0$ and $\Delta x_l=0.2$:
+- **Constants:** $N=5$ blades, wear-flat length $l=5$ mm, contact stress $\sigma=60$ MPa, $\mu=0.9$, $\zeta=0.8$, $\gamma=1$.
+- **Contact force.** $F_{bit}$ is the net axial force of the string on the bit node (elastic, damping and wall friction; `BitInternalForces.AxialForceSum`). Below $W_c+Rl\sigma$ the wear flats hold the bit where it is, and a bit that is not pressed is not pushed off bottom. Above it, the bit moves in and the depth of cut grows until $W_c$ takes the excess: the rate of penetration follows from the weight on bit. For an 8½-in bit, $Rl\sigma\approx32$ kN.
+- **WOB** acts on the bit node (section 2.3), and TOB on its rotation.
+- **Depth of cut.** Each blade's depth of cut $l(x,t)$, over one blade passage $x\in[0,1]$, obeys $l_t+\frac{\omega N}{2\pi}l_x=\dot z_{bit}$. It is carried by five upwind cells, with $l_{-1}=0$ and $\Delta x_l=0.2$; at constant $\omega$ and $\dot z_{bit}$, $l_4\to2\pi\dot z_{bit}/(N\omega)$:
 
 $$
-l_q\leftarrow l_q-\Delta t\left[\frac{\max(\tilde\Omega,0)\,N\,\Delta x_l}{2\pi}\left(l_q-l_{q-1}\right)-\dot z_{bit}\right]
+l_q\leftarrow l_q-\Delta t\left[\frac{\max(\omega,0)\,N}{2\pi\,\Delta x_l}\left(l_q-l_{q-1}\right)-\dot z_{bit}\right]
 $$
 
 - **Off bottom.** TOB = WOB = 0, unless the `Sticking` set point holds the bit or `BottomExtraSideForce` adds a friction (`IBitRock.ManageStickingOnBottom`).
@@ -374,6 +379,17 @@ The equations above are those of the code. Reading the code showed the following
 7. **Outer area.**
    - It was $A_o=A-A_{in}$, with $A$ the steel area `CrossSectionArea`, instead of $\pi d_o^2/4=A+A_{in}$.
    - The tool-joint outer area of the inactive elements was $\pi(D^2-d^2)/4$, not $\pi D^2/4$ as for the active ones.
+
+**Corrected** (main `133b76e`): the bit–rock interaction (`SimulatorTest/BitRockTests.cs`).
+
+- **Weight on bit.** It was computed but acted on no node (in either model), so the rock did not resist the bit: lowered, the bit followed the top of the string. It now acts on the bit node.
+- **Detournay.**
+  - The angular velocity was divided by the bit radius.
+  - The cutting forces used the regularisation $2\pi\cdot0.2$ in place of $\epsilon$, so $W_c$ was about $10^8$ times too small and the model was a friction model.
+  - The cutting torque used $s(\omega)$ from the previous call, squared.
+  - The depth of cut was advected at $\omega N\Delta x_l/2\pi$ instead of $\omega N/(2\pi\Delta x_l)$.
+- **Contact force.** The constant $Rl\sigma$ pushed a bit that was not pressed off bottom; it is now a reaction while the bit does not move in (formula above).
+- **On bottom.** The bit had to be strictly deeper than the deepest point reached, so any axial vibration took it off bottom; there is now a 1 mm tolerance.
 
 **Not changed.**
 
@@ -799,6 +815,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | Test class | What it checks |
 |---|---|
 | `DiscretizationTests` | Axial nodes coincide with lateral nodes; a linear field is reproduced at the lateral nodes; consistent loads preserve force and moment; short axial elements are merged up to the minimum length, keeping mass, inertia and stiffness; an added element keeps the node positions and is the next one above the string |
+| `BitRockTests` | The weight on bit decelerates the bit, linearly; the Detournay cutting weight and torque follow $\epsilon$; the contact weight is a reaction below $Rl\sigma$; the depth of cut reaches $2\pi V/(N\omega)$; the 1 mm on-bottom tolerance; a string lowered on bottom drills, with WOB above $Rl\sigma$ |
 | `ShortComponentMergingTests` | No lateral element is shorter than the minimum; the merged bit and stabiliser keep mass, inertia, series stiffnesses and volumes, and take the bit diameter for the contact; the suggested time step falls below the inner step with the 0.35 m bit and above it once merged; the merged string stays healthy for 3 s |
 | `SimulatorFlowTests` | The static profiles with given PVT parameters, and with brine and base-oil mixing, are unchanged |
 | `SimulatorTrajectoryTests` | Survey and trajectory inputs with the same stations agree; stations are sorted and a tie-in point is prepended; TVD and inclination at the nodes and at any MD |
