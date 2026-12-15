@@ -228,6 +228,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// [m⁴] Inactive second moment of area
         /// </summary>        
         public List<double> InactiveElementSecondMomentOfArea = new();
+        /// <summary>
+        /// [m] Minimum length of a lateral element. A component shorter than this, such as the bit, is merged with
+        /// its neighbour into one component with equivalent properties (see MergeShortComponents). The lateral
+        /// bending stiffness grows as 1/L³ while the node mass only grows as L, so a short element sets a very small
+        /// stable time step. Zero or less disables the merging.
+        /// </summary>
+        public double MinimumElementLength = 1.0;
 
         // Axial-torsional discretization. Each axial-torsional element is a first order finite
         // element that groups consecutive lateral elements. Short components are grouped together
@@ -373,6 +380,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         private List<double> mergedComponentDensity = new List<double> { 0.0 };
         private List<double> mergedComponentToolJointMaxOuterDiameter = new List<double> { 0.0 };
         private List<double> mergedComponentToolJointMinInnerDiameter = new List<double> { double.MaxValue };
+        private List<double> mergedComponentSecondMomentOfArea = new List<double>();
         private double topOfString;
         
         public SimulatorDrillString(Configuration configuration)
@@ -393,6 +401,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             MassProportionalLateral = configuration.MassProportionalLateral;
             StiffnessProportionalLateral = configuration.StiffnessProportionalLateral;
             MinimumAxialElementLength = configuration.MinimumAxialElementLength;
+            MinimumElementLength = configuration.MinimumElementLength;
             #region Drill-String simplification
             // Simplify geometry by merging similar components 
             //  Sections with Count = 0 are repeated zero times: they are not part of the string and are left out
@@ -434,7 +443,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea[mergedComponentArea.Count - 1] += sectionRepetitions * part.TotalLength * part.CrossSectionArea;
                             mergedComponentDensity[mergedComponentDensity.Count - 1] += sectionRepetitions * part.TotalLength * part.MaterialDensity;
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
-                            double outerArea = part.CrossSectionArea - innerArea;
+                            double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea[mergedComponentInnerArea.Count - 1] += sectionRepetitions * part.TotalLength * innerArea;
                             mergedComponentOuterArea[mergedComponentOuterArea.Count - 1] += sectionRepetitions * part.TotalLength * outerArea;
                             mergedComponentInnerRadius[mergedComponentInnerRadius.Count - 1] += 0.5 * sectionRepetitions * part.TotalLength * part.InnerDiameter;
@@ -501,6 +510,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 mergedComponentToolJointMinInnerDiameter.Reverse();
 
             }
+            // Second moment of area of each component, from its length-averaged radii
+            for (int i = 0; i < mergedComponentLength.Count; i++)
+                mergedComponentSecondMomentOfArea.Add(0.25 * Math.PI * (Math.Pow(mergedComponentOuterRadius[i], 4) - Math.Pow(mergedComponentInnerRadius[i], 4)));
+            //  Components shorter than the minimum element length are merged with their neighbour
+            MergeShortComponents(componentTypeList, MinimumElementLength);
             #endregion
             #region Element Discretization
             //  In here the lumped elements are discretized. There are 
@@ -561,13 +575,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
 
                         ElementOuterRadius.Add( mergedComponentOuterRadius[i] );
                         ElementInnerRadius.Add( mergedComponentInnerRadius[i] );                                                  
-                        ElementSecondMomentOfArea.Add(
-                                0.25 * Math.PI * 
-                                    (
-                                        Math.Pow(mergedComponentOuterRadius[i], 4) - 
-                                        Math.Pow(mergedComponentInnerRadius[i], 4)
-                                    )
-                                );
+                        ElementSecondMomentOfArea.Add( mergedComponentSecondMomentOfArea[i] );
                         //  Those properties do not need to be divided, 
                         // as they have been averaged by the length beforehand:
                         ElementDensity.Add( mergedComponentDensity[i] );                        
@@ -596,13 +604,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                         // as they have been averaged by the length beforehand:
                         InactiveElementDensity.Add( mergedComponentDensity[i] );                                              
                         InactiveElementOuterRadius.Add( mergedComponentOuterRadius[i] );
-                        InactiveElementSecondMomentOfArea.Add(
-                                0.25 * Math.PI * 
-                                    (
-                                        Math.Pow(mergedComponentOuterRadius[i], 4) - 
-                                        Math.Pow(mergedComponentInnerRadius[i], 4)
-                                    )
-                                );
+                        InactiveElementSecondMomentOfArea.Add( mergedComponentSecondMomentOfArea[i] );
                         InactiveElementYoungModuli.Add( mergedComponentYoungsModulus[i] );
                         InactiveElementShearModuli.Add( mergedComponentShearModulus[i] );
                         InactiveElementPolarInertia.Add( mergedComponentInertia[i] );
@@ -762,6 +764,81 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             // The bit node is the last node of both grids
             LateralToAxialElement.Add(AxialElementLateralCount.Count - 1);
             LateralNaturalCoordinate.Add(1.0);
+        }
+        /// <summary>
+        /// Merges each component shorter than <paramref name="minimumLength"/> with its neighbour away from the bit
+        /// (with the one towards the bit for the last component), until no component is shorter or only one is left.
+        /// The lists are in bit-first order and hold the component properties.
+        /// </summary>
+        /// <param name="componentTypes">Component types, in the same order; the merged component keeps the type of the first one.</param>
+        /// <param name="minimumLength">[m] Minimum component length. Zero or less disables the merging.</param>
+        private void MergeShortComponents(List<DrillStringComponentTypes> componentTypes, double minimumLength)
+        {
+            if (minimumLength <= 0)
+                return;
+            int i = 0;
+            while (i < mergedComponentLength.Count && mergedComponentLength.Count > 1)
+            {
+                if (mergedComponentLength[i] >= minimumLength)
+                {
+                    i++;
+                    continue;
+                }
+                int first = i < mergedComponentLength.Count - 1 ? i : i - 1;
+                MergeComponentPair(first);
+                componentTypes.RemoveAt(first + 1);
+                i = first;
+            }
+        }
+        /// <summary>
+        /// Replaces the components <paramref name="first"/> and <paramref name="first"/> + 1 by one component with
+        /// equivalent properties. They keep:
+        /// <list type="bullet">
+        /// <item>the mass Σ ρ·A·L and the rotational inertia Σ ρ·J·L;</item>
+        /// <item>the series axial, torsional and bending stiffnesses: L/(E·A) = Σ L_k/(E_k·A_k), L/(G·J) = Σ L_k/(G_k·J_k)
+        /// and L/(E·I) = Σ L_k/(E_k·I_k);</item>
+        /// <item>the steel, bore and outer volumes, and the inner radius, as length averages.</item>
+        /// </list>
+        /// The outer radius is the largest of the two, as it is used for the contact with the wellbore and the
+        /// clearance; so are the tool-joint diameters (largest outer, smallest inner).
+        /// </summary>
+        /// <param name="first">Index of the first component of the pair, in bit-first order.</param>
+        private void MergeComponentPair(int first)
+        {
+            int a = first, b = first + 1;
+            double la = mergedComponentLength[a], lb = mergedComponentLength[b];
+            double length = la + lb;
+            double area = (mergedComponentArea[a] * la + mergedComponentArea[b] * lb) / length;
+            double mass = mergedComponentDensity[a] * mergedComponentArea[a] * la + mergedComponentDensity[b] * mergedComponentArea[b] * lb;
+            double density = mass / (area * length);
+            double polarInertia = (mergedComponentDensity[a] * mergedComponentInertia[a] * la + mergedComponentDensity[b] * mergedComponentInertia[b] * lb) / (density * length);
+            double youngModulus = length / (area * (la / (mergedComponentYoungsModulus[a] * mergedComponentArea[a]) + lb / (mergedComponentYoungsModulus[b] * mergedComponentArea[b])));
+            double shearModulus = length / (polarInertia * (la / (mergedComponentShearModulus[a] * mergedComponentInertia[a]) + lb / (mergedComponentShearModulus[b] * mergedComponentInertia[b])));
+            double secondMomentOfArea = length / (youngModulus * (la / (mergedComponentYoungsModulus[a] * mergedComponentSecondMomentOfArea[a])
+                                                                + lb / (mergedComponentYoungsModulus[b] * mergedComponentSecondMomentOfArea[b])));
+            static double LengthAverage(List<double> values, int a, int b, double la, double lb) => (values[a] * la + values[b] * lb) / (la + lb);
+            double innerArea = LengthAverage(mergedComponentInnerArea, a, b, la, lb);
+            double outerArea = LengthAverage(mergedComponentOuterArea, a, b, la, lb);
+            double innerRadius = LengthAverage(mergedComponentInnerRadius, a, b, la, lb);
+
+            mergedComponentLength[a] = length;
+            mergedComponentArea[a] = area;
+            mergedComponentDensity[a] = density;
+            mergedComponentInertia[a] = polarInertia;
+            mergedComponentYoungsModulus[a] = youngModulus;
+            mergedComponentShearModulus[a] = shearModulus;
+            mergedComponentSecondMomentOfArea[a] = secondMomentOfArea;
+            mergedComponentInnerArea[a] = innerArea;
+            mergedComponentOuterArea[a] = outerArea;
+            mergedComponentInnerRadius[a] = innerRadius;
+            mergedComponentOuterRadius[a] = Math.Max(mergedComponentOuterRadius[a], mergedComponentOuterRadius[b]);
+            mergedComponentToolJointMaxOuterDiameter[a] = Math.Max(mergedComponentToolJointMaxOuterDiameter[a], mergedComponentToolJointMaxOuterDiameter[b]);
+            mergedComponentToolJointMinInnerDiameter[a] = Math.Min(mergedComponentToolJointMinInnerDiameter[a], mergedComponentToolJointMinInnerDiameter[b]);
+            foreach (List<double> list in new[] { mergedComponentLength, mergedComponentArea, mergedComponentDensity, mergedComponentInertia,
+                                                  mergedComponentYoungsModulus, mergedComponentShearModulus, mergedComponentSecondMomentOfArea,
+                                                  mergedComponentInnerArea, mergedComponentOuterArea, mergedComponentInnerRadius, mergedComponentOuterRadius,
+                                                  mergedComponentToolJointMaxOuterDiameter, mergedComponentToolJointMinInnerDiameter })
+                list.RemoveAt(b);
         }
         /// <summary>
         /// Merges consecutive axial-torsional elements until each one is at least <paramref name="minimumLength"/> long.

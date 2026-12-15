@@ -482,8 +482,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 addedLateralFluidMass[i + 1] += addedFluidMass;
                 nodeEccentricity[i] += eccentricity;
                 nodeEccentricity[i + 1] += eccentricity;
-                secondMomentOfArea[i] += 0.5 * parameters.Drillstring.ElementPolarInertia[i];
-                secondMomentOfArea[i + 1] += 0.5 * parameters.Drillstring.ElementPolarInertia[i];
+                secondMomentOfArea[i] += 0.5 * parameters.Drillstring.ElementSecondMomentOfArea[i];
+                secondMomentOfArea[i + 1] += 0.5 * parameters.Drillstring.ElementSecondMomentOfArea[i];
                 // ---------- Axial Mass -----------
                 axialLumpedMass[i] += axialMass;
                 axialLumpedMass[i + 1] += axialMass;
@@ -500,8 +500,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // ========================================================= Stiffness Terms =============================================================
                 //Pre-calculations
                 double axialStiffness = parameters.Drillstring.ElementYoungModuli[i] * parameters.Drillstring.ElementArea[i] / parameters.Drillstring.ElementLength[i];              
-                double lateralStiffness = Math.PI * Math.PI * Math.PI * Math.PI * parameters.Drillstring.ElementYoungModuli[i] * parameters.Drillstring.ElementSecondMomentOfArea[i] 
-                            / (2*parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i] * parameters.Drillstring.ElementLength[i]);
+                double lateralStiffness = LumpedElementModel.LateralBendingStiffness(parameters.Drillstring.ElementYoungModuli[i], parameters.Drillstring.ElementSecondMomentOfArea[i],
+                            parameters.Drillstring.ElementLength[i]);
                 // The torsional stiffness is calculated as G * J / L, where G is the shear modulus,                 
                 // where J = 2I is the area moment of inertia. Each element matrix can be found in /AxuiliarDevFiles/LumpedParameterMatrices.wxmx 
                 double torsionalStiffness = parameters.Drillstring.ElementShearModuli[i] * parameters.Drillstring.ElementPolarInertia[i] / parameters.Drillstring.ElementLength[i];         
@@ -575,10 +575,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 d2Ydz2 = - state.YDisplacement[i] * Math.PI * Math.PI * invElementLengthSquared; 
                 //Calcualte the bending moments using the central difference scheme
                 momentX = simulationParameters.Drillstring.ElementYoungModuli[i]
-                         * simulationParameters.Drillstring.ElementPolarInertia[i]
+                         * simulationParameters.Drillstring.ElementSecondMomentOfArea[i]
                          * d2Xdz2; // Bending moment x-component
                 momentY = simulationParameters.Drillstring.ElementYoungModuli[i]
-                         * simulationParameters.Drillstring.ElementPolarInertia[i]
+                         * simulationParameters.Drillstring.ElementSecondMomentOfArea[i]
                          * d2Ydz2; //                
                 state.BendingMomentX[i] =  momentX;
                 state.BendingMomentY[i] =  momentY;
@@ -667,8 +667,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // Normal force components in Frenet-Serret coordinate system
                 elasticTorqueDifferential = isFirst ?  0 : (torque[i] - torque[i-1]) / parameters.Drillstring.ElementLength[i - 1];
                 InertiaTimesYoungModulus = isFirst ? 
-                                parameters.Drillstring.ElementYoungModuli[0] * 2.0 * parameters.Drillstring.ElementPolarInertia[0] : 
-                                parameters.Drillstring.ElementYoungModuli[i - 1] * 2.0 * parameters.Drillstring.ElementPolarInertia[i - 1];
+                                parameters.Drillstring.ElementYoungModuli[0] * parameters.Drillstring.ElementSecondMomentOfArea[0] : 
+                                parameters.Drillstring.ElementYoungModuli[i - 1] * parameters.Drillstring.ElementSecondMomentOfArea[i - 1];
                 binormalForce = parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.bz[i] 
                                 + parameters.Trajectory.Curvature[i] * elasticTorqueDifferential 
                                 + parameters.Trajectory.CurvatureDerivative[i] * torque[i] 

@@ -23,6 +23,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
 
         public double LengthBetweenLumpedElements { get; set; } = 30;
         public double MinimumAxialElementLength { get; set; } = 10;     // [m] shorter axial-torsional elements are merged with their neighbours (0 - no merging)
+        public double MinimumElementLength { get; set; } = 1.0;         // [m] shorter components (e.g. the bit) are merged with their neighbour into a lateral element with equivalent properties (0 - no merging)
 
         // Transient hydraulic model. Off keeps the static flow model only; Uncoupled runs the hydraulics next to
         // the mechanics without exchange (OneWay and TwoWay come with later stages and are rejected for now).
