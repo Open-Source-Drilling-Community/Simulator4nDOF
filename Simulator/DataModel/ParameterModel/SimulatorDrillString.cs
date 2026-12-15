@@ -457,7 +457,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                             mergedComponentArea.Add(sectionRepetitions * part.TotalLength * part.CrossSectionArea);
                             mergedComponentDensity.Add(sectionRepetitions * part.TotalLength * part.MaterialDensity);
                             double innerArea = 0.25 * part.InnerDiameter * part.InnerDiameter * Math.PI;
-                            double outerArea = part.CrossSectionArea - innerArea;
+                            double outerArea = part.CrossSectionArea + innerArea;
                             mergedComponentInnerArea.Add(sectionRepetitions * part.TotalLength * innerArea);
                             mergedComponentOuterArea.Add(sectionRepetitions * part.TotalLength * outerArea);
                             mergedComponentInnerRadius.Add(0.5 * sectionRepetitions * part.TotalLength * part.InnerDiameter);
