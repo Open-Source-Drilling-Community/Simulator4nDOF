@@ -93,6 +93,30 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
         }
 
         [Test]
+        public void ActivatedElementsTakeTheirOwnSecondMomentOfArea()
+        {
+            // The active string ends at the top of the jar, so the old top element differs from the inactive ones
+            double belowHeavyWeight = HydraulicFixtures.DrillString().DrillStringSectionList
+                .TakeWhile(section => section.Name != "Heavy-weight drill pipe")
+                .Sum(section => section.Count * section.SectionComponentList.Sum(component => component.Length));
+            Configuration configuration = Configuration(1.0);
+            configuration.TopOfStringPosition = configuration.BitDepth - belowHeavyWeight + 1e-3;
+            var parameters = new SimulationParameters(configuration);
+            SimulatorDrillString d = parameters.Drillstring;
+            double oldTop = d.ElementSecondMomentOfArea[0];
+            int count = d.InactiveAxialElementLateralCount[0];
+            List<double> inactive = d.InactiveElementSecondMomentOfArea.Take(count).ToList();
+            var (added, _) = parameters.AddNewElement();
+            inactive.Reverse();   // each activated element is inserted at the top
+            Assert.Multiple(() =>
+            {
+                Assert.That(added, Is.EqualTo(count));
+                Assert.That(inactive, Has.None.EqualTo(oldTop).Within(1e-15), "the test needs an old top element that differs");
+                Assert.That(d.ElementSecondMomentOfArea.Take(count).ToList(), Is.EqualTo(inactive).Within(1e-15));
+            });
+        }
+
+        [Test]
         public void MergedStringStaysHealthy()
         {
             // With the 0.35 m bit element the lumped model diverged after 0.12 s
