@@ -963,7 +963,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             ElementShearModuli.Insert(0, InactiveElementShearModuli[0]);
             ElementFluidAddedMass.Insert(0, InactiveElementFluidAddedMass[0]);
             ElementEccentricMass.Insert(0, InactiveElementEccentricMass[0]);
-            ElementSecondMomentOfArea.Insert(0, ElementSecondMomentOfArea[0]);
+            ElementSecondMomentOfArea.Insert(0, InactiveElementSecondMomentOfArea[0]);
            
             RelativeNodeDepth.Insert(0, topOfString);
             // Add the length of the new element to all the depth nodes
