@@ -155,7 +155,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         public List<double> ElementEccentricMass = new();
 
         /// <summary>
-        /// [m] Inactive element length vector
+        /// [m] Inactive element length vector. The inactive lists are bit-first: the first entry is the
+        /// element right above the top of the active string, the next one to be activated, and the last
+        /// one is repeated once the others are active
         /// </summary>
         public List<double> InactiveElementLength = new();
         /// <summary>
@@ -242,7 +244,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// </summary>
         public List<int> AxialElementLateralCount = new();
         /// <summary>
-        /// [-] Number of lateral elements in each inactive axial-torsional element
+        /// [-] Number of lateral elements in each inactive axial-torsional element (bit-first, as the inactive lists)
         /// </summary>
         public List<int> InactiveAxialElementLateralCount = new();
         /// <summary>
@@ -651,26 +653,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             ElementWeightCorrectionFactor.Reverse();
             ElementSecondMomentOfArea.Reverse();
             RelativeNodeDepth.Reverse();
-
-            InactiveElementLength.Reverse();
-            InactiveElementDensity.Reverse();
-            InactiveElementOuterRadius.Reverse();
-            InactiveElementYoungModuli.Reverse();
-            InactiveElementShearModuli.Reverse();
-            InactiveElementPolarInertia.Reverse();
-            InactiveElementFluidAddedMass.Reverse();
-            InactiveElementArea.Reverse();
-            InactiveElementInnerRadius.Reverse();
-            InactiveElementInnerArea.Reverse();
-            InactiveElementOuterArea.Reverse();
-            InactiveElementToolJointOuterArea.Reverse();
-            InactiveElementToolJointInnerArea.Reverse();
-            InactiveElementEccentricMass.Reverse();
-            InactiveElementEccentricity.Reverse();
-            InactiveElementWeightCorrectionFactor.Reverse();
-            InactiveElementSecondMomentOfArea.Reverse();
             AxialElementLateralCount.Reverse();
-            InactiveAxialElementLateralCount.Reverse();
+            //  The inactive lists stay bit-first: their first entry is the element right above the top of the
+            // active string, which ActivateElements adds next
 
 
             NodeOuterRadius.Add(ElementOuterRadius[0]);
@@ -888,9 +873,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             ElementShearModuli.Insert(0, InactiveElementShearModuli[0]);
             ElementFluidAddedMass.Insert(0, InactiveElementFluidAddedMass[0]);
             ElementEccentricMass.Insert(0, InactiveElementEccentricMass[0]);
-            ElementSecondMomentOfArea.Insert(0, ElementSecondMomentOfArea[0]);
+            ElementSecondMomentOfArea.Insert(0, InactiveElementSecondMomentOfArea[0]);
            
-            RelativeNodeDepth.Insert(0, topOfString);
+            //  The new top node takes the reference position of the old top node, and the old nodes move down by
+            // the length of the new element (State.AddNewLumpedElement reduces their displacements by the same
+            // amount), so the reference positions keep increasing by the element lengths from the top
+            RelativeNodeDepth.Insert(0, RelativeNodeDepth[0]);
             // Add the length of the new element to all the depth nodes
             for (int i = 1; i < RelativeNodeDepth.Count; i++)
             {

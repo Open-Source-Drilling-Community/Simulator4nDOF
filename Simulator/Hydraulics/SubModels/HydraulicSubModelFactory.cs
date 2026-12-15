@@ -1,5 +1,6 @@
 using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
@@ -50,7 +51,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 AnnulusFriction = friction,
                 // Formation temperature at the true vertical depth (frozen geothermal field); without geothermal
                 // data, a linear field from the fluid temperature at the surface with the default gradient
-                Thermal = FrozenGeothermalTemperature.FromGeothermalProperties(configuration.GeothermalProperties, configuration.FluidTemperature)
+                Thermal = FrozenGeothermalTemperature.FromGeothermalProperties(configuration.GeothermalProperties, configuration.FluidTemperature),
+                // Eccentricity and rotation factors on the annular friction (stage 7). Their inputs, the position and
+                // the rotation of the string, come from the mechanics in mode OneWay only: the other modes keep the
+                // friction of a centred, non-rotating string, bit for bit
+                AnnularCorrection = configuration.HydraulicCouplingMode == HydraulicCouplingMode.OneWay
+                    && configuration.HydraulicAnnularCorrection == HydraulicAnnularCorrection.EccentricityAndRotation
+                    ? new EccentricityRotationCorrection()
+                    : NoAnnularCorrection.Instance
                 // VapourPressure keeps its default, HydraulicConventions.DefaultVapourPressure (2.3 kPa)
             };
         }

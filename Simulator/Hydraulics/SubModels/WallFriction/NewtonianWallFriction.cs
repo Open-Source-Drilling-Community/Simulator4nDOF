@@ -21,7 +21,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// Re = ρ·|u − V̄|·D_h/μ, with V̄ the perimeter-weighted mean wall velocity (the pipe-wall velocity for a
     /// pipe) and D_h = D_o − D_i. The viscosity is the apparent viscosity of the rheology at the laminar
     /// wall shear rate 8·|u − V̄|/D_h, which is exact for a Newtonian rheology. Non-Newtonian laws use
-    /// <see cref="GeneralizedNewtonianWallFriction"/>.
+    /// <see cref="GeneralizedNewtonianWallFriction"/>. The stresses also report Re, n′ = 1, the weight w_Re of the
+    /// turbulent law and the viscosity, for the corrections of an annulus (stage 7).
     /// </remarks>
     public sealed class NewtonianWallFriction : IWallFrictionModel
     {
@@ -60,7 +61,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 ? LaminarAnnulus(context.BulkVelocity, context.InnerWallVelocity, context.OuterWallVelocity, innerDiameter, outerDiameter, viscosity)
                 : (0.0, 8.0 * viscosity * (context.BulkVelocity - context.OuterWallVelocity) / outerDiameter);
             if (!(reynoldsNumber > LaminarReynoldsLimit))
-                return new WallShearStresses(laminarInner, laminarOuter, FlowRegime.Laminar);
+                return new WallShearStresses(laminarInner, laminarOuter, FlowRegime.Laminar) { ReynoldsNumber = reynoldsNumber, ApparentViscosity = viscosity };
 
             double frictionFactor = ColebrookWhite.FrictionFactor(reynoldsNumber, context.Roughness / hydraulicDiameter);
             double outerSlip = context.BulkVelocity - context.OuterWallVelocity;
@@ -72,13 +73,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 turbulentInner = 0.125 * frictionFactor * context.Density * innerSlip * Math.Abs(innerSlip);
             }
             if (reynoldsNumber >= TurbulentReynoldsLimit)
-                return new WallShearStresses(turbulentInner, turbulentOuter, FlowRegime.Turbulent);
+                return new WallShearStresses(turbulentInner, turbulentOuter, FlowRegime.Turbulent) { ReynoldsNumber = reynoldsNumber, TurbulenceWeight = 1.0, ApparentViscosity = viscosity };
 
             double weight = (reynoldsNumber - LaminarReynoldsLimit) / (TurbulentReynoldsLimit - LaminarReynoldsLimit);
             return new WallShearStresses(
                 (1.0 - weight) * laminarInner + weight * turbulentInner,
                 (1.0 - weight) * laminarOuter + weight * turbulentOuter,
-                FlowRegime.Transitional);
+                FlowRegime.Transitional) { ReynoldsNumber = reynoldsNumber, TurbulenceWeight = weight, ApparentViscosity = viscosity };
         }
 
         /// <summary>

@@ -1,7 +1,7 @@
 {
   "openapi": "3.0.4",
   "info": {
-    "title": "ServiceDebug, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+    "title": "Service, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
     "version": "1.0"
   },
   "paths": {
@@ -535,6 +535,9 @@
           "HydraulicViscosity": {
             "type": "number",
             "format": "double"
+          },
+          "HydraulicAnnularCorrection": {
+            "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicAnnularCorrection"
           }
         },
         "additionalProperties": false
@@ -602,6 +605,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "NORCE.Drilling.Simulator4nDOF.Model.HydraulicAnnularCorrection": {
+        "enum": [
+          "None",
+          "EccentricityAndRotation"
+        ],
+        "type": "string"
       },
       "NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode": {
         "enum": [

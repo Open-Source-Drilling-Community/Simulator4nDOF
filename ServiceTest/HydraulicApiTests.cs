@@ -31,11 +31,15 @@ public class HydraulicApiTests
         JsonObject profiles = Properties(schemas, "Profiles");
         string[] modes = schemas["HydraulicCouplingMode"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()).ToArray();
         string[] rheologies = schemas["HydraulicRheologyModel"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()).ToArray();
+        string[] corrections = schemas["HydraulicAnnularCorrection"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()).ToArray();
         Assert.Multiple(() =>
         {
             Assert.That(config["HydraulicCouplingMode"]!["$ref"]!.GetValue<string>(), Does.EndWith("/HydraulicCouplingMode"));
             Assert.That(modes, Is.EqualTo(new[] { "Off", "Uncoupled", "OneWay", "TwoWay" }));
             Assert.That(rheologies, Does.Contain("Newtonian").And.Contain("HerschelBulkley"));
+            // Stage 7: eccentricity and rotation factors on the annular friction, in mode OneWay
+            Assert.That(config["HydraulicAnnularCorrection"]!["$ref"]!.GetValue<string>(), Does.EndWith("/HydraulicAnnularCorrection"));
+            Assert.That(corrections, Is.EqualTo(new[] { "None", "EccentricityAndRotation" }));
             foreach (string name in new[] { "HydraulicGridLength", "HydraulicPumpRampTime", "BitNozzleDischargeCoefficient", "HydraulicViscosity" })
                 Assert.That(config[name]!["type"]!.GetValue<string>(), Is.EqualTo("number"), $"Config.{name}");
             foreach (string name in new[] { "FlowRate", "SurfaceBackPressure" })
@@ -52,7 +56,7 @@ public class HydraulicApiTests
     {
         var simulation = new Simulation
         {
-            Config = new Config { HydraulicCouplingMode = HydraulicCouplingMode.Uncoupled, HydraulicViscosity = 0.03, BitNozzleDischargeCoefficient = 0.9 },
+            Config = new Config { HydraulicCouplingMode = HydraulicCouplingMode.OneWay, HydraulicViscosity = 0.03, BitNozzleDischargeCoefficient = 0.9, HydraulicAnnularCorrection = HydraulicAnnularCorrection.EccentricityAndRotation },
             SetPointsList = new List<SetPoints> { new() { TimeDuration = 60, FlowRate = 0.035, SurfaceBackPressure = 2e6 } },
             Results = new Results
             {
@@ -64,8 +68,10 @@ public class HydraulicApiTests
         Simulation copy = JsonSerializer.Deserialize<Simulation>(json)!;
         Assert.Multiple(() =>
         {
-            Assert.That(json, Does.Contain("\"HydraulicCouplingMode\":\"Uncoupled\""), "enums travel as strings, as the service writes them");
-            Assert.That(copy.Config.HydraulicCouplingMode, Is.EqualTo(HydraulicCouplingMode.Uncoupled));
+            Assert.That(json, Does.Contain("\"HydraulicCouplingMode\":\"OneWay\""), "enums travel as strings, as the service writes them");
+            Assert.That(json, Does.Contain("\"HydraulicAnnularCorrection\":\"EccentricityAndRotation\""));
+            Assert.That(copy.Config.HydraulicCouplingMode, Is.EqualTo(HydraulicCouplingMode.OneWay));
+            Assert.That(copy.Config.HydraulicAnnularCorrection, Is.EqualTo(HydraulicAnnularCorrection.EccentricityAndRotation));
             Assert.That(copy.Config.HydraulicViscosity, Is.EqualTo(0.03));
             Assert.That(copy.SetPointsList.Single().FlowRate, Is.EqualTo(0.035));
             Assert.That(copy.SetPointsList.Single().SurfaceBackPressure, Is.EqualTo(2e6));
@@ -88,6 +94,7 @@ public class HydraulicApiTests
         Assert.Multiple(() =>
         {
             Assert.That(simulation.Config.HydraulicCouplingMode, Is.EqualTo(HydraulicCouplingMode.Off), "the hydraulic model stays off");
+            Assert.That(simulation.Config.HydraulicAnnularCorrection, Is.EqualTo(HydraulicAnnularCorrection.None), "and uncorrected");
             Assert.That(simulation.SetPointsList.Single().FlowRate, Is.EqualTo(0.0));
         });
     }

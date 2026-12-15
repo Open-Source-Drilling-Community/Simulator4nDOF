@@ -6,7 +6,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
     /// <summary>
     /// What the hydraulics takes from the mechanics at one time level in coupling mode OneWay (stage 6 of the
     /// integration plan, derivation note D2 section 7): the position and motion of the lateral nodes of the
-    /// string, their reference positions, Poisson's ratio, and the bit and hole depths.
+    /// string, their reference positions, Poisson's ratio, and the bit and hole depths; and, for the friction
+    /// corrections of stage 7, the rotation of the string and the offset of its axis from the hole axis.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -21,6 +22,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
     /// mechanics, so that they are those of the state at the moment of the capture (the copies the mechanics
     /// keeps at the lateral nodes are refreshed during its inner steps and can lag the last one).
     /// </para>
+    /// <para>
+    /// The lateral displacements X and Y of the mechanics are measured from the hole axis: the mechanics detects
+    /// contact where √(X² + Y²) reaches the clearance of the node. The angular velocity is that of the surface the
+    /// fluid wets: the pipe, or the sleeve at a node that carries one.
+    /// </para>
     /// </remarks>
     public sealed class MechanicalToHydraulic
     {
@@ -32,8 +38,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
         /// <param name="poissonRatio">Poisson's ratio of the pipe.</param>
         /// <param name="holeDepth">MD of the bottom of the hole [m].</param>
         /// <param name="bitOnBottom">True while the bit drills.</param>
+        /// <param name="angularVelocity">Angular velocity of the wetted surface at each lateral node [rad/s]; zeros when null.</param>
+        /// <param name="lateralDisplacementX">Lateral displacement X of each lateral node from the hole axis [m]; zeros when null.</param>
+        /// <param name="lateralDisplacementY">Lateral displacement Y of each lateral node from the hole axis [m]; zeros when null.</param>
         public MechanicalToHydraulic(double time, double[] referenceDepth, double[] measuredDepth, double[] velocity, double[] acceleration,
-            double poissonRatio, double holeDepth, bool bitOnBottom)
+            double poissonRatio, double holeDepth, bool bitOnBottom,
+            double[]? angularVelocity = null, double[]? lateralDisplacementX = null, double[]? lateralDisplacementY = null)
         {
             ArgumentNullException.ThrowIfNull(referenceDepth);
             ArgumentNullException.ThrowIfNull(measuredDepth);
@@ -51,6 +61,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
             }
             if (!double.IsFinite(time) || !(poissonRatio >= 0.0 && poissonRatio < 0.5) || !double.IsFinite(holeDepth))
                 throw new ArgumentException("The time, Poisson's ratio and the hole depth must be valid.");
+            AngularVelocity = PerNode(angularVelocity, count, nameof(angularVelocity));
+            LateralDisplacementX = PerNode(lateralDisplacementX, count, nameof(lateralDisplacementX));
+            LateralDisplacementY = PerNode(lateralDisplacementY, count, nameof(lateralDisplacementY));
             Time = time;
             ReferenceDepth = referenceDepth;
             MeasuredDepth = measuredDepth;
@@ -80,6 +93,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
         /// <summary>Poisson's ratio of the pipe, for the radial contraction −ν·ε of a stretched pipe (D2 section 1).</summary>
         public double PoissonRatio { get; }
 
+        /// <summary>Angular velocity of the surface the fluid wets at each lateral node [rad/s] (stage 7).</summary>
+        public double[] AngularVelocity { get; }
+
+        /// <summary>Lateral displacement X of each lateral node from the hole axis [m] (stage 7).</summary>
+        public double[] LateralDisplacementX { get; }
+
+        /// <summary>Lateral displacement Y of each lateral node from the hole axis [m] (stage 7).</summary>
+        public double[] LateralDisplacementY { get; }
+
         /// <summary>MD of the bit, the last lateral node [m].</summary>
         public double BitDepth => MeasuredDepth[^1];
 
@@ -102,25 +124,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
             ArgumentNullException.ThrowIfNull(parameters);
             SimulatorDrillString drillString = parameters.Drillstring;
             int count = drillString.RelativeNodeDepth.Count;
-            var reference = new double[count];
+            var reference = drillString.RelativeNodeDepth.ToArray();
             var depth = new double[count];
             var velocity = new double[count];
             var acceleration = new double[count];
-            // Reference positions from the bit upwards with the element lengths: the same as RelativeNodeDepth for
-            // the string as built, and still consistent with the displacements after the mechanics adds elements
-            // at the top (ActivateElements gives the new nodes the configured top of string as reference, while
-            // State.AddNewLumpedElement gives them the displacement of the old top node less the added length)
-            reference[count - 1] = drillString.RelativeNodeDepth[count - 1];
-            for (int k = count - 2; k >= 0; k--)
-                reference[k] = reference[k + 1] - drillString.ElementLength[k];
+            var spin = new double[count];
+            var x = new double[count];
+            var y = new double[count];
             for (int k = 0; k < count; k++)
             {
                 // Linear shape functions of the axial-torsional element that holds lateral node k
                 depth[k] = reference[k] + drillString.InterpolateToLateral(state.ZDisplacement, k);
                 velocity[k] = drillString.InterpolateToLateral(state.ZVelocity, k);
                 acceleration[k] = drillString.InterpolateToLateral(state.ZAcceleration, k);
+                // The fluid wets the sleeve where a node carries one, as in the lateral pass of the mechanics; the
+                // index is checked, since the mapping holds lumped-element positions
+                int sleeve = state.SleeveToLumpedIndex != null && k < state.SleeveToLumpedIndex.Count ? state.SleeveToLumpedIndex[k] : -1;
+                spin[k] = sleeve >= 0 && state.SleeveAngularVelocity != null && sleeve < state.SleeveAngularVelocity.Count
+                    ? state.SleeveAngularVelocity[sleeve]
+                    : drillString.InterpolateToLateral(state.AngularVelocity, k);
+                // The lateral degrees of freedom are those of the lateral nodes themselves
+                x[k] = k < state.XDisplacement.Count ? state.XDisplacement[k] : 0.0;
+                y[k] = k < state.YDisplacement.Count ? state.YDisplacement[k] : 0.0;
             }
-            return new MechanicalToHydraulic(time, reference, depth, velocity, acceleration, drillString.PoissonRatio, state.HoleDepth, state.BitOnBotton);
+            return new MechanicalToHydraulic(time, reference, depth, velocity, acceleration, drillString.PoissonRatio, state.HoleDepth, state.BitOnBotton, spin, x, y);
         }
 
         /// <summary>
@@ -134,7 +161,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
         /// <param name="acceleration">Axial acceleration [m/s²].</param>
         /// <param name="holeDepth">MD of the bottom of the hole [m].</param>
         /// <param name="poissonRatio">Poisson's ratio of the pipe.</param>
-        public static MechanicalToHydraulic Rigid(double time, double[] referenceDepth, double displacement, double velocity, double acceleration, double holeDepth, double poissonRatio = 0.28)
+        /// <param name="angularVelocity">Angular velocity of the whole string [rad/s].</param>
+        /// <param name="lateralDisplacementX">Lateral displacement X of every lateral node from the hole axis [m].</param>
+        /// <param name="lateralDisplacementY">Lateral displacement Y of every lateral node from the hole axis [m].</param>
+        public static MechanicalToHydraulic Rigid(double time, double[] referenceDepth, double displacement, double velocity, double acceleration, double holeDepth,
+            double poissonRatio = 0.28, double angularVelocity = 0.0, double lateralDisplacementX = 0.0, double lateralDisplacementY = 0.0)
         {
             ArgumentNullException.ThrowIfNull(referenceDepth);
             int count = referenceDepth.Length;
@@ -142,7 +173,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
                 referenceDepth.Select(r => r + displacement).ToArray(),
                 Enumerable.Repeat(velocity, count).ToArray(),
                 Enumerable.Repeat(acceleration, count).ToArray(),
-                poissonRatio, holeDepth, referenceDepth[^1] + displacement >= holeDepth);
+                poissonRatio, holeDepth, referenceDepth[^1] + displacement >= holeDepth,
+                Enumerable.Repeat(angularVelocity, count).ToArray(),
+                Enumerable.Repeat(lateralDisplacementX, count).ToArray(),
+                Enumerable.Repeat(lateralDisplacementY, count).ToArray());
+        }
+
+        /// <summary>One finite value per lateral node, or zeros when none is given.</summary>
+        private static double[] PerNode(double[]? values, int count, string name)
+        {
+            if (values == null)
+                return new double[count];
+            if (values.Length != count)
+                throw new ArgumentException("One value per lateral node is needed.", name);
+            foreach (double value in values)
+            {
+                if (!double.IsFinite(value))
+                    throw new ArgumentException("The values must be finite.", name);
+            }
+            return values;
         }
     }
 }

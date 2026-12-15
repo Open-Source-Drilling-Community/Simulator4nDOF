@@ -1,3 +1,4 @@
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
@@ -30,6 +31,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
 
         /// <summary>Temperature field.</summary>
         public required IThermalModel Thermal { get; init; }
+
+        /// <summary>
+        /// Correction of the annular friction for the eccentricity and the rotation of the string (stage 7). It acts on
+        /// the wellbore annulus of a moving string, whose position and rotation come from the mechanics (OneWay coupling).
+        /// Defaults to <see cref="NoAnnularCorrection"/>.
+        /// </summary>
+        public IAnnularFlowCorrection AnnularCorrection { get; init; } = NoAnnularCorrection.Instance;
 
         /// <summary>
         /// Vapour pressure of the liquid [Pa], the floor of the pressure: below it the liquid column separates

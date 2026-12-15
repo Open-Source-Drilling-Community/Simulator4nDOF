@@ -103,6 +103,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // Quemada and RobertsonStiff are rejected when the hydraulic model is built (not fitted yet).
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
+        // of the string, so they act in mode OneWay only; the factory selects no correction in the other modes.
+        public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model
         // starts in steady circulation at this rate and back pressure. Later set points reach it through
         // Solver.OuterStep.

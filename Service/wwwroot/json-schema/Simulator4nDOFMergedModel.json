@@ -88526,6 +88526,9 @@
           "HydraulicViscosity": {
             "type": "number",
             "format": "double"
+          },
+          "HydraulicAnnularCorrection": {
+            "$ref": "#/components/schemas/HydraulicAnnularCorrection"
           }
         }
       },
@@ -88591,6 +88594,13 @@
             "$ref": "#/components/schemas/SolverType"
           }
         }
+      },
+      "HydraulicAnnularCorrection": {
+        "enum": [
+          "None",
+          "EccentricityAndRotation"
+        ],
+        "type": "string"
       },
       "HydraulicCouplingMode": {
         "enum": [

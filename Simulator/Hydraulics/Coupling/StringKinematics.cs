@@ -5,7 +5,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
     /// (note D2 section 6): a cubic Hermite interpolation in time of the position and velocity of each lateral
     /// node, so that positions, velocities and accelerations are consistent at every sub-step and the end
     /// positions are exactly those of the mechanics. Between lateral nodes the motion is linear in the reference
-    /// position, as in the mechanics.
+    /// position, as in the mechanics. The angular velocity and the lateral displacements, which only enter the
+    /// friction corrections of stage 7, are linear in time between the two states.
     /// </summary>
     /// <remarks>
     /// Lateral elements are located by their reference positions. Those shift when the mechanics adds an element
@@ -19,6 +20,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
         private double[] position = Array.Empty<double>();
         private double[] velocity = Array.Empty<double>();
         private double[] acceleration = Array.Empty<double>();
+        // Angular velocity and lateral displacements from the hole axis of the lateral nodes at the evaluated time
+        private double[] angularVelocity = Array.Empty<double>();
+        private double[] lateralX = Array.Empty<double>();
+        private double[] lateralY = Array.Empty<double>();
 
         /// <param name="start">State at the start of the outer step.</param>
         public StringKinematics(MechanicalToHydraulic start)
@@ -85,6 +90,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
                 position = new double[count];
                 velocity = new double[count];
                 acceleration = new double[count];
+                angularVelocity = new double[count];
+                lateralX = new double[count];
+                lateralY = new double[count];
             }
             Time = time;
             double duration = End.Time - Start.Time;
@@ -94,10 +102,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
                 Array.Copy(End.MeasuredDepth, position, count);
                 Array.Copy(End.Velocity, velocity, count);
                 Array.Copy(End.Acceleration, acceleration, count);
+                Array.Copy(End.AngularVelocity, angularVelocity, count);
+                Array.Copy(End.LateralDisplacementX, lateralX, count);
+                Array.Copy(End.LateralDisplacementY, lateralY, count);
                 return;
             }
             // Cubic Hermite basis in σ = (t − t_n)/Δt and its first and second derivatives
             double s = Math.Clamp((time - Start.Time) / duration, 0.0, 1.0);
+            // Rotation and lateral position, linear in σ
+            for (int k = 0; k < count; k++)
+            {
+                angularVelocity[k] = Start.AngularVelocity[k] + s * (End.AngularVelocity[k] - Start.AngularVelocity[k]);
+                lateralX[k] = Start.LateralDisplacementX[k] + s * (End.LateralDisplacementX[k] - Start.LateralDisplacementX[k]);
+                lateralY[k] = Start.LateralDisplacementY[k] + s * (End.LateralDisplacementY[k] - Start.LateralDisplacementY[k]);
+            }
             double s2 = s * s, s3 = s2 * s;
             double h00 = 2.0 * s3 - 3.0 * s2 + 1.0, h10 = s3 - 2.0 * s2 + s, h01 = -2.0 * s3 + 3.0 * s2, h11 = s3 - s2;
             double d00 = 6.0 * s2 - 6.0 * s, d10 = 3.0 * s2 - 4.0 * s + 1.0, d01 = -6.0 * s2 + 6.0 * s, d11 = 3.0 * s2 - 2.0 * s;
@@ -176,5 +194,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
 
         /// <summary>Acceleration of a material point at the evaluated time, positive downwards [m/s²].</summary>
         public double AccelerationAt(int element, double fraction) => acceleration[element] + fraction * (acceleration[element + 1] - acceleration[element]);
+
+        /// <summary>Angular velocity of the wetted surface at a material point at the evaluated time [rad/s].</summary>
+        public double AngularVelocityAt(int element, double fraction) => angularVelocity[element] + fraction * (angularVelocity[element + 1] - angularVelocity[element]);
+
+        /// <summary>
+        /// Distance of the pipe axis from the hole axis at a material point at the evaluated time [m]: the norm of the
+        /// lateral displacement, which is linear along the lateral element.
+        /// </summary>
+        public double LateralOffsetAt(int element, double fraction)
+        {
+            double x = lateralX[element] + fraction * (lateralX[element + 1] - lateralX[element]);
+            double y = lateralY[element] + fraction * (lateralY[element + 1] - lateralY[element]);
+            return Math.Sqrt(x * x + y * y);
+        }
     }
 }

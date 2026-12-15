@@ -9,6 +9,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditions;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedElements;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
 {
@@ -18,10 +19,10 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
     /// </summary>
     public class MovingStringTests
     {
-        private const double Step = 0.01;
+        internal const double Step = 0.01;
 
         /// <summary>Outlet pressure that keeps a string top 30 m above the outlet above atmospheric pressure at rest [Pa].</summary>
-        private const double BackPressure = 10e5;
+        internal const double BackPressure = 10e5;
 
         /// <summary>Lateral nodes every 30 m (or less) from the top of the string to the bit, as the mechanics places them.</summary>
         private static double[] LateralReferences(DrillStringHydraulicGeometry drillString, double spacing = 30.0)
@@ -33,10 +34,16 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         /// <summary>A rigid motion of the string: displacement, velocity and acceleration at a time.</summary>
-        private delegate (double Displacement, double Velocity, double Acceleration) Motion(double time);
+        internal delegate (double Displacement, double Velocity, double Acceleration) Motion(double time);
+
+        /// <summary>
+        /// Rotation and lateral position of the whole string at a time (stage 7): angular velocity [rad/s] and lateral
+        /// displacement of the pipe axis from the hole axis [m].
+        /// </summary>
+        internal delegate (double AngularVelocity, double X, double Y) Lateral(double time);
 
         /// <summary>Velocity rising smoothly (C¹) from 0 to <paramref name="speed"/> over <paramref name="rampTime"/>, then constant.</summary>
-        private static Motion SmoothStart(double speed, double rampTime) => time =>
+        internal static Motion SmoothStart(double speed, double rampTime) => time =>
         {
             if (time <= 0.0)
                 return (0.0, 0.0, 0.0);
@@ -53,7 +60,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         };
 
         /// <summary>Down by <paramref name="distance"/> and back up, each way with a smooth velocity bump of duration <paramref name="leg"/>.</summary>
-        private static Motion DownAndUp(double distance, double leg) => time =>
+        internal static Motion DownAndUp(double distance, double leg) => time =>
         {
             // One leg: x = D·(σ − sin(2πσ)/(2π)), v = D/T·(1 − cos 2πσ), a = 2πD/T²·sin 2πσ
             double t = Math.Clamp(time, 0.0, 2.0 * leg);
@@ -67,15 +74,17 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             return t <= leg ? (x, v, a) : (distance - x, -v, -a);
         };
 
-        private static Motion AtRest => _ => (0.0, 0.0, 0.0);
+        internal static Motion AtRest => _ => (0.0, 0.0, 0.0);
 
         /// <summary>The U-tube of the realistic well with a string that moves (coupling mode OneWay).</summary>
-        private sealed class MovingWell
+        internal sealed class MovingWell
         {
             public MovingWell(HydraulicSubModels subModels, double massRate, Motion motion, double topOfString = 0.0, double holeDepth = HydraulicFixtures.HoleDepth,
-                bool checkValve = false, double timeStep = Step, bool drilling = false, double outletPressure = HydraulicConventions.AtmosphericPressure)
+                bool checkValve = false, double timeStep = Step, bool drilling = false, double outletPressure = HydraulicConventions.AtmosphericPressure,
+                Lateral? lateral = null)
             {
                 Motion = motion;
+                LateralMotion = lateral;
                 Drilling = drilling;
                 StringGeometry = DrillStringHydraulicGeometry.FromDrillString(HydraulicFixtures.DrillString(), HydraulicFixtures.BitDepth, topOfString);
                 References = LateralReferences(StringGeometry);
@@ -102,6 +111,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             }
 
             public Motion Motion { get; }
+            public Lateral? LateralMotion { get; }
             public bool Drilling { get; }
             public DrillStringHydraulicGeometry StringGeometry { get; }
             public double[] References { get; private set; }
@@ -118,7 +128,10 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 double displacement = x - Shift;
                 double bit = References[^1] + displacement;
                 double hole = Drilling ? Math.Max(InitialHoleDepth, bit) : InitialHoleDepth;
-                return MechanicalToHydraulic.Rigid(time, References, displacement, v, a, hole);
+                if (LateralMotion == null)
+                    return MechanicalToHydraulic.Rigid(time, References, displacement, v, a, hole);
+                var (spin, lateralX, lateralY) = LateralMotion(time);
+                return MechanicalToHydraulic.Rigid(time, References, displacement, v, a, hole, angularVelocity: spin, lateralDisplacementX: lateralX, lateralDisplacementY: lateralY);
             }
 
             /// <summary>One outer step of <paramref name="duration"/>.</summary>
@@ -419,14 +432,17 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             });
         }
 
-        [Test]
-        public void OneWayLeavesTheMechanicsUnchanged()
+        [TestCase(HydraulicAnnularCorrection.None)]
+        [TestCase(HydraulicAnnularCorrection.EccentricityAndRotation)]
+        public void OneWayLeavesTheMechanicsUnchanged(HydraulicAnnularCorrection correction)
         {
-            // The same second with the hydraulics off and following the string
+            // The same second with the hydraulics off and following the string, whose rotation and lateral position
+            // also enter the annular friction when the correction of stage 7 is selected
             static SetPoints Schedule(int step) => new() { TimeDuration = 1, SurfaceRPM = 10.0, TopOfStringVelocity = 0.0, FlowRate = step < 30 ? 0.0 : 0.03 };
             (Solver Solver, Output Output, State State) Run(HydraulicCouplingMode mode)
             {
                 Configuration configuration = HydraulicFixtures.Configuration(mode);
+                configuration.HydraulicAnnularCorrection = correction;
                 var parameters = new SimulationParameters(configuration);
                 var solver = new Solver(parameters, in configuration);
                 State state = null!;
@@ -438,11 +454,14 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             var off = Run(HydraulicCouplingMode.Off);
             var oneWay = Run(HydraulicCouplingMode.OneWay);
             HydraulicModel model = oneWay.Solver.Hydraulics!;
-            TestContext.Out.WriteLine($"OneWay: t {model.Time:F3} s, SPP {model.TopOfStringPressure / 1e5:F3} bar, BHP {model.BottomholePressure / 1e5:F3} bar, flow in {model.FlowRateIn * 60000:F1} L/min, out {model.FlowRateOut * 60000:F1} L/min, residual {model.InventoryResidual:G4} kg, failure {model.FailureMessage ?? "none"}");
+            TestContext.Out.WriteLine($"OneWay, {correction}: t {model.Time:F3} s, SPP {model.TopOfStringPressure / 1e5:F3} bar, BHP {model.BottomholePressure / 1e5:F3} bar, flow in {model.FlowRateIn * 60000:F1} L/min, out {model.FlowRateOut * 60000:F1} L/min, residual {model.InventoryResidual:G4} kg, failure {model.FailureMessage ?? "none"}");
+            foreach (string warning in model.Warnings)
+                TestContext.Out.WriteLine(warning);
             Assert.Multiple(() =>
             {
                 Assert.That(off.Output.SimulationHealthy && oneWay.Output.SimulationHealthy);
                 Assert.That(model.FailureMessage, Is.Null);
+                Assert.That(model.SubModels.AnnularCorrection, correction == HydraulicAnnularCorrection.None ? Is.InstanceOf<NoAnnularCorrection>() : Is.InstanceOf<EccentricityRotationCorrection>());
                 Assert.That(model.Time, Is.EqualTo(100 * 0.01).Within(1e-9));
                 Assert.That(model.Circulation.HasMovingString);
                 Assert.That(oneWay.State.ZDisplacement.ToArray(), Is.EqualTo(off.State.ZDisplacement.ToArray()), "axial displacements");

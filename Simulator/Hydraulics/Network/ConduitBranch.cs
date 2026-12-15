@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Numerics;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
@@ -84,6 +85,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private readonly IWallFrictionModel pipeFriction;
         private readonly IWallFrictionModel annulusFriction;
         private readonly IThermalModel thermal;
+        // Correction of the annular pieces for the eccentricity and rotation of the string (stage 7), and the inputs
+        // outside its fitted ranges since they were last taken: per kind, the smallest and largest value and the
+        // first and last interval where they were seen
+        private readonly IAnnularFlowCorrection annularCorrection;
+        private AnnularCorrectionRange correctionRangesSeen;
+        private readonly double[] correctionMinimum = new double[AnnularCorrectionRanges.KindCount];
+        private readonly double[] correctionMaximum = new double[AnnularCorrectionRanges.KindCount];
+        private readonly int[] correctionFirstInterval = new int[AnnularCorrectionRanges.KindCount];
+        private readonly int[] correctionLastInterval = new int[AnnularCorrectionRanges.KindCount];
 
         // Grid: N intervals; Δs = L/N for a uniform grid (the nominal spacing otherwise); nominal area A
         private readonly int intervalCount;
@@ -201,6 +211,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             pipeFriction = subModels.FrictionFor(FlowGeometry.Pipe) ?? friction;
             annulusFriction = subModels.FrictionFor(FlowGeometry.Annulus) ?? friction;
             thermal = subModels.Thermal ?? throw new ArgumentException("No thermal model.", nameof(subModels));
+            annularCorrection = subModels.AnnularCorrection ?? NoAnnularCorrection.Instance;
             FrictionTreatment = frictionTreatment;
             // The vapour pressure is the floor of the pressure: below it the column separates (discrete vapour
             // cavity model in UpdateInterior)
@@ -1181,13 +1192,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 {
                     // Each side with the law of its interval and its own velocity; an end has only one side
                     int leftInterval = Math.Max(i - 1, 0), rightInterval = Math.Min(i, intervalCount - 1);
-                    frictionLeft[i] = IntervalForce(leftInterval, velocityLeft[i], state.Density, localRheology);
+                    frictionLeft[i] = IntervalForce(leftInterval, velocityLeft[i], state.Density, localRheology, monitor: true);
                     // The same interval law at the same velocity needs no second evaluation
                     frictionRight[i] = rightInterval == leftInterval && velocityRight[i] == velocityLeft[i]
                         ? frictionLeft[i]
                         : segmentStart == null && velocityRight[i] == velocityLeft[i]
                             ? frictionLeft[i]
-                            : IntervalForce(rightInterval, velocityRight[i], state.Density, localRheology);
+                            : IntervalForce(rightInterval, velocityRight[i], state.Density, localRheology, monitor: true);
                     if (semiImplicit)
                     {
                         frictionDerivativeLeft[i] = IntervalForceDerivative(leftInterval, velocityLeft[i], state.Density, localRheology);
@@ -1226,9 +1237,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>
         /// Friction force of interval j at the velocity u of its equivalent area [N/m³]: the nominal law, or the
         /// length-weighted mean of the pressure gradients of its pieces, each at the velocity ρA_j·u/(ρA_s) that
-        /// carries the same mass rate through its own flow area (D2 section 2.9).
+        /// carries the same mass rate through its own flow area (D2 section 2.9). The annular pieces carry the
+        /// correction for the eccentricity and rotation of the string (stage 7).
         /// </summary>
-        private double IntervalForce(int interval, double intervalVelocity, double localDensity, IRheologyModel localRheology)
+        /// <param name="monitor">Records the inputs of the correction outside its fitted ranges: the evaluations of the
+        /// friction itself, not those of its derivative or of the steady state.</param>
+        private double IntervalForce(int interval, double intervalVelocity, double localDensity, IRheologyModel localRheology, bool monitor = false)
         {
             if (segmentStart == null || segmentStart[interval + 1] == segmentStart[interval])
                 return FrictionForce(intervalVelocity, localDensity, localRheology);
@@ -1239,9 +1253,53 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 ref readonly FrictionSegment segment = ref segmentBuffer[k];
                 IWallFrictionModel law = segment.CrossSection == FlowGeometry.Annulus && segment.InnerDiameter > 0.0 ? annulusFriction : pipeFriction;
                 double segmentVelocity = intervalVelocity * intervalFlowArea / segment.FlowArea;
-                sum += segment.Length * ConduitFriction.Force(segment, law, segmentVelocity, localDensity, localRheology);
+                sum += segment.Length * ConduitFriction.Force(segment, law, annularCorrection, segmentVelocity, localDensity, localRheology, out AnnularCorrection applied);
+                if (monitor && applied.OutsideFittedRange != AnnularCorrectionRange.Within)
+                    RecordCorrectionRange(interval, applied);
             }
             return sum / intervalLength[interval];
+        }
+
+        /// <summary>Records the inputs of a correction outside its fitted ranges, in interval j.</summary>
+        private void RecordCorrectionRange(int interval, in AnnularCorrection applied)
+        {
+            for (int k = 0; k < AnnularCorrectionRanges.KindCount; k++)
+            {
+                AnnularCorrectionRange kind = AnnularCorrectionRanges.Kind(k);
+                if ((applied.OutsideFittedRange & kind) == 0)
+                    continue;
+                double value = applied.ValueOf(kind);
+                if ((correctionRangesSeen & kind) == 0)
+                {
+                    correctionRangesSeen |= kind;
+                    correctionMinimum[k] = value;
+                    correctionMaximum[k] = value;
+                    correctionFirstInterval[k] = interval;
+                    correctionLastInterval[k] = interval;
+                    continue;
+                }
+                correctionMinimum[k] = Math.Min(correctionMinimum[k], value);
+                correctionMaximum[k] = Math.Max(correctionMaximum[k], value);
+                correctionFirstInterval[k] = Math.Min(correctionFirstInterval[k], interval);
+                correctionLastInterval[k] = Math.Max(correctionLastInterval[k], interval);
+            }
+        }
+
+        /// <summary>
+        /// Adds to <paramref name="samples"/> the inputs of the annular correction that lay outside its fitted ranges
+        /// since the last call, one sample per kind, and clears the record.
+        /// </summary>
+        internal void TakeCorrectionRanges(List<AnnularCorrectionRangeSample> samples)
+        {
+            if (correctionRangesSeen == AnnularCorrectionRange.Within)
+                return;
+            for (int k = 0; k < AnnularCorrectionRanges.KindCount; k++)
+            {
+                AnnularCorrectionRange kind = AnnularCorrectionRanges.Kind(k);
+                if ((correctionRangesSeen & kind) != 0)
+                    samples.Add(new AnnularCorrectionRangeSample(kind, correctionMinimum[k], correctionMaximum[k], correctionFirstInterval[k], correctionLastInterval[k]));
+            }
+            correctionRangesSeen = AnnularCorrectionRange.Within;
         }
 
         /// <summary>∂F_w/∂u of interval j by a central difference, as for the uniform branch.</summary>

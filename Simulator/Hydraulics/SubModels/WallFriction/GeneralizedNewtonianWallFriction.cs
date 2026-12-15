@@ -31,6 +31,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// </list>
     /// A <see cref="NewtonianRheology"/> is accepted as the Newtonian law; other rheologies must be a <see cref="LawRheology"/>
     /// or a <see cref="FitInterpolatedRheology"/>.
+    /// <para>
+    /// The stresses report the Metzner–Reed Re′, n′, the Guillot weight of the turbulent law and μ′ = ρ·|u − V̄|·D_h/Re′ at
+    /// the velocity the stress was computed at (the regularisation velocity near rest), for the corrections of an annulus
+    /// (stage 7). Between fits they are interpolated as the stress is, and only when the context requests them.
+    /// </para>
     /// </remarks>
     public sealed class GeneralizedNewtonianWallFriction : IWallFrictionModel
     {
@@ -90,6 +95,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
 
             double stress;
             FlowRegime regime;
+            // Flow parameters for the corrections of an annulus (stage 7): Re′ and n′ of the laminar flow curve
+            double reynolds, index;
             switch (context.Rheology)
             {
                 case FitInterpolatedRheology interpolated:
@@ -98,12 +105,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                     regime = interpolated.Provider.Interpolation.FitsUsed(interpolated.Pressure, interpolated.Temperature)
                         .Select(fit => Regime(Flow(interpolated.Provider.Fits[fit].Rheology, input).Regime))
                         .Max();
+                    // Re′ and n′ interpolated as the stress is, from the laminar flow curve of each fit; two more passes
+                    // over the fits, so only when the caller asks for them
+                    if (context.FlowParametersRequested)
+                    {
+                        reynolds = interpolated.Interpolate(input, static (flow, rheology) => LaminarReynoldsNumber(rheology, flow));
+                        index = interpolated.Interpolate(input, static (flow, rheology) => rheology.FlowCurve(flow.Conduit.Shape).FlowBehaviourIndex(Math.Abs(flow.Conduit.NominalShearRate(flow.Velocity))));
+                    }
+                    else
+                    {
+                        reynolds = 0.0;
+                        index = 1.0;
+                    }
                     break;
                 case LawRheology law:
-                    (stress, regime) = Unpack(Flow(law, input));
+                    (stress, regime, reynolds, index) = Unpack(Flow(law, input));
                     break;
                 case NewtonianRheology newtonian:
-                    (stress, regime) = Unpack(Flow(Newtonian(newtonian.Viscosity), input));
+                    (stress, regime, reynolds, index) = Unpack(Flow(Newtonian(newtonian.Viscosity), input));
                     break;
                 default:
                     throw new ArgumentException(
@@ -111,7 +130,38 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                         nameof(context));
             }
             stress *= scale;
-            return new WallShearStresses(annulus ? stress : 0.0, stress, regime);
+            return new WallShearStresses(annulus ? stress : 0.0, stress, regime)
+            {
+                ReynoldsNumber = reynolds,
+                FlowBehaviourIndex = index,
+                TurbulenceWeight = TurbulenceWeight(reynolds, index),
+                // μ′ = ρ·|v|·D_h/Re′ at the velocity the stress was computed at
+                ApparentViscosity = reynolds > 0.0 ? context.Density * Math.Abs(velocity) * conduit.HydraulicDiameter / reynolds : 0.0
+            };
+        }
+
+        /// <summary>
+        /// Share of the turbulent law in the friction of the package: 0 up to the Guillot limit Re_L = 3250 − 1150n′, 1 from
+        /// Re_T = 4150 − 1150n′, linear in Re′ in between, as the package blends the gradients; 0 for n′ ≥ 2, which the
+        /// package treats as laminar.
+        /// </summary>
+        public static double TurbulenceWeight(double reynoldsNumber, double flowBehaviourIndex)
+        {
+            if (!(reynoldsNumber > 0.0) || !(flowBehaviourIndex < 2.0))
+                return 0.0;
+            double laminar = PackageFriction.ReynoldsNumberLimitLaminar(flowBehaviourIndex);
+            double turbulent = PackageFriction.ReynoldsNumberLimitTurbulent(flowBehaviourIndex);
+            return Math.Clamp((reynoldsNumber - laminar) / (turbulent - laminar), 0.0, 1.0);
+        }
+
+        /// <summary>Metzner–Reed Reynolds number of a fit, from its laminar wall shear stress at the nominal wall shear rate.</summary>
+        private static double LaminarReynoldsNumber(LawRheology rheology, FlowInput input)
+        {
+            if (input.Velocity == 0.0)
+                return 0.0;
+            double laminarStress = rheology.FlowCurve(input.Conduit.Shape).WallShearStress(Math.Abs(input.Conduit.NominalShearRate(input.Velocity)));
+            double reynolds = PackageFriction.MetznerReedReynoldsNumber(input.Conduit.Shape, input.Density, Math.Abs(input.Velocity), laminarStress);
+            return double.IsFinite(reynolds) && reynolds > 0.0 ? reynolds : 0.0;
         }
 
         private readonly record struct FlowInput(Conduit Conduit, double Density, double Velocity, double Roughness);
@@ -119,7 +169,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         private static ConduitFlow Flow(LawRheology rheology, FlowInput input) =>
             PackageFriction.Evaluate(rheology.FlowCurve(input.Conduit.Shape), input.Conduit, input.Density, input.Velocity, input.Roughness);
 
-        private static (double, FlowRegime) Unpack(ConduitFlow flow) => (flow.WallShearStress, Regime(flow.Regime));
+        private static (double, FlowRegime, double, double) Unpack(ConduitFlow flow) =>
+            (flow.WallShearStress, Regime(flow.Regime), double.IsFinite(flow.ReynoldsNumber) && flow.ReynoldsNumber > 0.0 ? flow.ReynoldsNumber : 0.0,
+             double.IsFinite(flow.FlowBehaviourIndex) && flow.FlowBehaviourIndex > 0.0 ? flow.FlowBehaviourIndex : 1.0);
 
         private static FlowRegime Regime(PackageRegime regime) => regime switch
         {

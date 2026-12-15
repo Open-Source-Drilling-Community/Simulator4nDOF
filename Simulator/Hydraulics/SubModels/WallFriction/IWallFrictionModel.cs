@@ -46,6 +46,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         public double Roughness { get; init; }
 
         public IRheologyModel Rheology { get; init; }
+
+        /// <summary>
+        /// The caller needs the flow parameters of <see cref="WallShearStresses"/> (Re′, n′, turbulence weight, apparent
+        /// viscosity), for an annular correction. A law whose parameters cost extra work may skip them when this is false.
+        /// </summary>
+        public bool FlowParametersRequested { get; init; }
     }
 
     /// <summary>
@@ -55,7 +61,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// <param name="InnerWall">Stress on the inner wall (string outer surface) of an annulus [Pa]; 0 for a pipe.</param>
     /// <param name="OuterWall">Stress on the outer wall: pipe wall, hole or casing [Pa].</param>
     /// <param name="Regime">Flow regime.</param>
-    public readonly record struct WallShearStresses(double InnerWall, double OuterWall, FlowRegime Regime);
+    /// <remarks>
+    /// The flow parameters below are what the law computed the stresses with, for the corrections of an annulus
+    /// (stage 7 of the integration plan): the eccentricity factor blends its laminar and turbulent forms with
+    /// <see cref="TurbulenceWeight"/>, and the rotation factor uses <see cref="ReynoldsNumber"/> and
+    /// <see cref="ApparentViscosity"/>. A law that does not report them, or skips them because the context did not request
+    /// them (<see cref="WallFrictionContext.FlowParametersRequested"/>), leaves a Reynolds number of 0, which turns the
+    /// rotation factor off, and a Newtonian n′ = 1.
+    /// </remarks>
+    public readonly record struct WallShearStresses(double InnerWall, double OuterWall, FlowRegime Regime)
+    {
+        /// <summary>Generalised Reynolds number Re′ of the flow relative to the walls; 0 at rest [-].</summary>
+        public double ReynoldsNumber { get; init; }
+
+        /// <summary>Generalised flow-behaviour index n′ at the wall shear rate [-]; 1 for a Newtonian fluid.</summary>
+        public double FlowBehaviourIndex { get; init; } = 1.0;
+
+        /// <summary>Share of the turbulent law in the stresses, 0 in laminar and 1 in turbulent flow [-].</summary>
+        public double TurbulenceWeight { get; init; }
+
+        /// <summary>Apparent viscosity behind Re′, ρ·|u − V̄|·D_h/Re′ [Pa·s]; a law may leave it at 0 at rest.</summary>
+        public double ApparentViscosity { get; init; }
+    }
 
     /// <summary>
     /// Wall shear stress of a pipe or annulus section whose walls may move axially (eq. 21–23 and

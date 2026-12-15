@@ -1,6 +1,7 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditions;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
@@ -58,7 +59,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         // The string in material coordinates (its reference MDs when the hydraulics was built): components, the bit
         // length at the bottom, the pieces cut at component and lateral-element boundaries, and per piece its
-        // evaluated MDs, closed area and velocity
+        // evaluated MDs, closed area and velocity, and for the friction corrections of stage 7 the angular velocity
+        // of its surface and the distance of its axis from the hole axis
         private readonly List<MaterialComponent> materialComponents = new();
         private double bitMaterialDepth;
         private double bitPieceLength;
@@ -68,6 +70,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private double[] pieceBottom = Array.Empty<double>();
         private double[] pieceArea = Array.Empty<double>();
         private double[] pieceVelocity = Array.Empty<double>();
+        private double[] pieceAngularVelocity = Array.Empty<double>();
+        private double[] pieceOffset = Array.Empty<double>();
         // Material extent of each string item, the map of each string conduit to the lateral elements, and the
         // nodes that hold their own fluid with their material MD
         private (double Top, double Bottom)[] itemMaterial = Array.Empty<(double, double)>();
@@ -75,6 +79,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private (HydraulicNode Node, double Material)[] ownFluidNodes = Array.Empty<(HydraulicNode, double)>();
         // Work list of the pieces of one interval
         private readonly List<FrictionSegment> segmentScratch = new();
+        // Work list of the inputs of the annular correction outside its fitted ranges, taken from a branch
+        private readonly List<AnnularCorrectionRangeSample> correctionScratch = new();
         private readonly List<RemappingEvent> events = new();
 
         /// <summary>A piece of hole of one diameter inside a grid interval.</summary>
@@ -175,6 +181,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Geometry of the new level: positions, volumes, pieces, storages, heads of the links
                 UpdateGeometry(time + step, current: false);
                 Network.Step(step);
+                // Inputs of the annular correction outside its fitted ranges, while the grid is that of the step
+                CollectCorrectionRanges(Network.Time);
                 count++;
                 if (piecesLeft == 1)
                     break;
@@ -378,6 +386,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             pieceBottom = new double[pieces.Length];
             pieceArea = new double[pieces.Length];
             pieceVelocity = new double[pieces.Length];
+            pieceAngularVelocity = new double[pieces.Length];
+            pieceOffset = new double[pieces.Length];
 
             // String conduits: lateral element and fraction of each grid point, and the elements each interval overlaps
             foreach (ConduitMap? map in conduitMaps)
@@ -436,7 +446,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 pieceBottom[p] = kin.DepthAt(e, fBottom);
                 double contraction = 1.0 - poisson * kin.Strain(e);
                 pieceArea[p] = piece.ClosedArea * contraction * contraction;
-                pieceVelocity[p] = kin.VelocityAt(e, 0.5 * (fTop + fBottom));
+                double middle = 0.5 * (fTop + fBottom);
+                pieceVelocity[p] = kin.VelocityAt(e, middle);
+                pieceAngularVelocity[p] = kin.AngularVelocityAt(e, middle);
+                pieceOffset[p] = kin.LateralOffsetAt(e, middle);
             }
             double holeDepth = Math.Max(kin.HoleDepth, wellboreDepth[^1]);
             SweepWellbore(holeDepth);
@@ -622,7 +635,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     if (inString)
                     {
                         MaterialComponent component = materialComponents[pieces[p].Component];
-                        AddSegment(AnnularSegment(hole.Diameter, component, roughness), length, upward ? -pieceVelocity[p] : pieceVelocity[p], pieces[p].Component);
+                        FrictionSegment annular = AnnularSegment(hole.Diameter, component, roughness);
+                        // Position of the pipe axis in the clearance of this cross-section, and rotation (stage 7)
+                        annular.Eccentricity = Eccentricity(pieceOffset[p], annular.OuterDiameter, annular.InnerDiameter);
+                        annular.AngularVelocity = pieceAngularVelocity[p];
+                        AddSegment(annular, length, upward ? -pieceVelocity[p] : pieceVelocity[p], pieces[p].Component);
                     }
                     else
                     {
@@ -652,9 +669,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 FrictionSegment previous = segmentScratch[^1];
                 if (component == lastSegmentComponent && previous.OuterDiameter == segment.OuterDiameter && previous.CrossSection == segment.CrossSection)
                 {
-                    // Same cross-section: one longer piece, with the length-weighted velocity of the string surface
+                    // Same cross-section: one longer piece, with the length-weighted velocity of the string surface,
+                    // and the length-weighted eccentricity and angular velocity of the string
                     double total = previous.Length + length;
                     previous.InnerWallVelocity = (previous.InnerWallVelocity * previous.Length + wallVelocity * length) / total;
+                    previous.Eccentricity = (previous.Eccentricity * previous.Length + segment.Eccentricity * length) / total;
+                    previous.AngularVelocity = (previous.AngularVelocity * previous.Length + segment.AngularVelocity * length) / total;
                     previous.Length = total;
                     segmentScratch[^1] = previous;
                     return;
@@ -664,6 +684,52 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             segment.InnerWallVelocity = wallVelocity;
             segmentScratch.Add(segment);
             lastSegmentComponent = component;
+        }
+
+        /// <summary>
+        /// Inputs of the annular friction correction outside the ranges its correlations were fitted on, over the run
+        /// (stage 7, decision 2): one summary per kind, with the times and MDs where they were seen.
+        /// </summary>
+        public AnnularCorrectionMonitor CorrectionMonitor { get; } = new();
+
+        /// <summary>
+        /// Takes the inputs outside the fitted ranges that the wellbore branches recorded during the last sub-step and
+        /// books them at <paramref name="time"/>, with the MDs of their grid intervals.
+        /// </summary>
+        private void CollectCorrectionRanges(double time)
+        {
+            if (annulusItems.Count > 0 && annulusItems[0].Branch is ConduitBranch annulus)
+                CollectCorrectionRanges(annulus, upward: true, time);
+            if (OpenHole != null)
+                CollectCorrectionRanges(OpenHole, upward: false, time);
+        }
+
+        /// <summary>
+        /// The ranges of a wellbore branch: annulus interval a is wellbore interval bitPoint − 1 − a, open-hole
+        /// interval o is wellbore interval bitPoint + o.
+        /// </summary>
+        private void CollectCorrectionRanges(ConduitBranch branch, bool upward, double time)
+        {
+            correctionScratch.Clear();
+            branch.TakeCorrectionRanges(correctionScratch);
+            int last = wellboreDepth.Count - 2;
+            foreach (AnnularCorrectionRangeSample sample in correctionScratch)
+            {
+                int first = Math.Clamp(upward ? bitPoint - 1 - sample.FirstInterval : bitPoint + sample.FirstInterval, 0, last);
+                int final = Math.Clamp(upward ? bitPoint - 1 - sample.LastInterval : bitPoint + sample.LastInterval, 0, last);
+                CorrectionMonitor.Record(sample.Kind, time, sample.MinimumValue, sample.MaximumValue,
+                    wellboreDepth[Math.Min(first, final)], wellboreDepth[Math.Max(first, final) + 1]);
+            }
+        }
+
+        /// <summary>
+        /// Eccentricity e = r/((D_o − D_i)/2) of a pipe whose axis lies at <paramref name="offset"/> from the hole axis,
+        /// limited to 1 (the mechanics lets the wall be penetrated a little under contact).
+        /// </summary>
+        private static double Eccentricity(double offset, double hole, double pipe)
+        {
+            double clearance = 0.5 * (hole - pipe);
+            return offset > 0.0 && clearance > 0.0 ? Math.Min(offset / clearance, 1.0) : 0.0;
         }
 
         /// <summary>
@@ -958,7 +1024,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 pieceBottom[p] = kin.DepthAt(e, fBottom);
                 double contraction = 1.0 - poisson * kin.Strain(e);
                 pieceArea[p] = piece.ClosedArea * contraction * contraction;
-                pieceVelocity[p] = kin.VelocityAt(e, 0.5 * (fTop + fBottom));
+                double middle = 0.5 * (fTop + fBottom);
+                pieceVelocity[p] = kin.VelocityAt(e, middle);
+                pieceAngularVelocity[p] = kin.AngularVelocityAt(e, middle);
+                pieceOffset[p] = kin.LateralOffsetAt(e, middle);
             }
         }
 

@@ -198,6 +198,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <summary>True when the model has stopped after a failure; its outputs keep their last values.</summary>
         public bool HasFailed => FailureMessage != null;
 
+        /// <summary>
+        /// Warnings of the run so far, one per kind: the inputs of the annular friction correction that lay outside
+        /// the ranges its correlations were fitted on (stage 7, decision 2), with the MDs and times where they did.
+        /// Empty without a correction.
+        /// </summary>
+        public IReadOnlyList<string> Warnings => Circulation.CorrectionMonitor.Summaries.Select(summary => summary.Message).ToList();
+
         /// <summary>Applies the set points from now on, through the ramps.</summary>
         /// <param name="flowRate">Pump rate at pump-suction conditions [m³/s].</param>
         /// <param name="surfaceBackPressure">Back pressure at the annulus outlet, above the wellhead pressure [Pa].</param>
