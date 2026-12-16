@@ -11,7 +11,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Microsoft.OpenApi.Readers" Version="1.6.28" />
+		<PackageReference Include="Microsoft.OpenApi.Readers" Version="1.6.31" />
 		<PackageReference Include="NSwag.CodeGeneration.CSharp" Version="14.6.2" />
 		<PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0-1.final" />
 	</ItemGroup>
