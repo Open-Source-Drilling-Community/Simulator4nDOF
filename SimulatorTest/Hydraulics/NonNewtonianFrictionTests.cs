@@ -242,6 +242,142 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             });
         }
 
+        private static WallFrictionContext Moving(IRheologyModel rheology, double velocity, double stringVelocity, double holeVelocity = 0.0,
+            double stringDiameter = StringDiameter, double roughness = 4.6e-5) => new()
+        {
+            Geometry = FlowGeometry.Annulus,
+            BulkVelocity = velocity,
+            InnerWallVelocity = stringVelocity,
+            OuterWallVelocity = holeVelocity,
+            Density = Density,
+            OuterDiameter = HoleDiameter,
+            InnerDiameter = stringDiameter,
+            Roughness = roughness,
+            Rheology = rheology
+        };
+
+        [Test]
+        public void LaminarClingingOfANewtonianFluidMatchesCouettePoiseuille()
+        {
+            // The friction of the moving string over that of a still one, from the exact solution of NewtonianWallFriction. The
+            // narrow slot changes both by the same factor, so the ratio must be exact at every diameter ratio
+            var rheology = new NewtonianRheology(0.05);
+            var generalized = new GeneralizedNewtonianWallFriction();
+            var newtonian = new NewtonianWallFriction();
+            const double still = 0.2;
+            Assert.Multiple(() =>
+            {
+                foreach (double ratio in new[] { 0.3, 0.5, 0.7, 0.9 })
+                {
+                    double d = ratio * HoleDiameter;
+                    double Total(IWallFrictionModel model, double u, double v)
+                    {
+                        WallShearStresses stresses = model.Evaluate(Moving(rheology, u, v, stringDiameter: d));
+                        Assert.That(stresses.Regime, Is.EqualTo(FlowRegime.Laminar));
+                        return stresses.InnerWall * d + stresses.OuterWall * HoleDiameter;
+                    }
+                    foreach (var (u, v) in new[] { (0.2, 0.3), (0.2, -0.3), (0.0, 0.4), (-0.1, 0.3) })
+                        Assert.That(Total(generalized, u, v) / Total(generalized, still, 0.0),
+                            Is.EqualTo(Total(newtonian, u, v) / Total(newtonian, still, 0.0)).Within(1e-4).Percent, $"κ = {ratio}, u = {u}, V = {v}");
+                    // a fluid dragged along at k·V has no pressure gradient
+                    double k = GeneralizedNewtonianWallFriction.LaminarClingingConstant(d, HoleDiameter);
+                    Assert.That(Total(generalized, k * 0.4, 0.4), Is.EqualTo(0.0).Within(1e-12), $"κ = {ratio}");
+                    Assert.That(k, Is.InRange(0.0, 0.5), $"κ = {ratio}");
+                }
+            });
+        }
+
+        [Test]
+        public void TurbulentFlowDragsEachWallAtItsOwnRelativeVelocity()
+        {
+            var model = new GeneralizedNewtonianWallFriction();
+            var newtonian = new NewtonianWallFriction();
+            Assert.Multiple(() =>
+            {
+                foreach (IRheologyModel rheology in new IRheologyModel[] { new NewtonianRheology(0.005), new HerschelBulkleyRheology(2.0, 0.05, 0.7), MudFits().At(2e7, 400.0) })
+                    foreach (var (u, v) in new[] { (5.0, 1.0), (5.0, -1.0), (-4.0, 2.0) })
+                    {
+                        WallShearStresses moving = model.Evaluate(Moving(rheology, u, v));
+                        Assert.That(moving.Regime, Is.EqualTo(FlowRegime.Turbulent), $"{rheology.GetType().Name}, u = {u}, V = {v}");
+                        Assert.That(moving.InnerWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u - v)).InnerWall).Within(1e-9).Percent, $"{rheology.GetType().Name}, string, u = {u}, V = {v}");
+                        Assert.That(moving.OuterWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u)).OuterWall).Within(1e-9).Percent, $"{rheology.GetType().Name}, hole, u = {u}, V = {v}");
+                    }
+                // the Newtonian law takes one friction factor at the mean relative velocity for both walls: close, not equal
+                var water = new NewtonianRheology(0.005);
+                foreach (var (u, v) in new[] { (5.0, 1.0), (5.0, -1.0), (-4.0, 2.0) })
+                    Assert.That(Force(model.Evaluate(Moving(water, u, v, roughness: 0.0)), FlowGeometry.Annulus),
+                        Is.EqualTo(Force(newtonian.Evaluate(Moving(water, u, v, roughness: 0.0)), FlowGeometry.Annulus)).Within(5).Percent, $"u = {u}, V = {v}");
+            });
+        }
+
+        [Test]
+        public void WallsMovingTogetherGiveTheFrictionOfTheRelativeVelocity()
+        {
+            var model = new GeneralizedNewtonianWallFriction();
+            Assert.Multiple(() =>
+            {
+                foreach (IRheologyModel rheology in new IRheologyModel[] { new HerschelBulkleyRheology(5.0, 0.05, 0.7), MudFits().At(2e7, 330.0) })
+                    foreach (double relative in new[] { 0.005, 0.3, 2.0, 6.0 })
+                        Assert.That(model.Evaluate(Moving(rheology, 0.5 + relative, 0.5, 0.5)).OuterWall,
+                            Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, relative)).OuterWall).Within(1e-9).Percent, $"{rheology.GetType().Name}, {relative} m/s");
+            });
+        }
+
+        [Test]
+        public void TheFrictionOfAMovingStringHasNoJump()
+        {
+            // Across the regimes, zero relative velocity at either wall and a string starting from rest
+            var model = new GeneralizedNewtonianWallFriction();
+            Assert.Multiple(() =>
+            {
+                foreach (var (name, rheology) in new (string, IRheologyModel)[]
+                    { ("Herschel–Bulkley", new HerschelBulkleyRheology(5.0, 0.05, 0.7)), ("Bingham", new BinghamRheology(3.0, 0.01)), ("fits", MudFits().At(2e7, 400.0)) })
+                {
+                    double scale = Force(model.Evaluate(Context(rheology, FlowGeometry.Annulus, 4.0)), FlowGeometry.Annulus);
+                    var regimes = new HashSet<FlowRegime>();
+                    foreach (double v in new[] { -2.0, -0.5, -1e-6, 1e-6, 0.5, 2.0 })
+                        for (double u = -4.0; u <= 4.0; u += 0.0037)
+                        {
+                            WallShearStresses here = model.Evaluate(Moving(rheology, u, v));
+                            regimes.Add(here.Regime);
+                            double force = Force(here, FlowGeometry.Annulus);
+                            Assert.That(Force(model.Evaluate(Moving(rheology, u + 1e-7, v)), FlowGeometry.Annulus), Is.EqualTo(force).Within(1e-4 * scale), $"{name}, u = {u:G5}, V = {v}");
+                            Assert.That(Force(model.Evaluate(Moving(rheology, u, v + 1e-7)), FlowGeometry.Annulus), Is.EqualTo(force).Within(1e-4 * scale), $"{name}, u = {u:G5}, V = {v}");
+                        }
+                    Assert.That(regimes, Is.EquivalentTo(new[] { FlowRegime.Laminar, FlowRegime.Transitional, FlowRegime.Turbulent }), name);
+                }
+            });
+        }
+
+        [Test]
+        public void AClosedStringMovingInAnAnnulusMeetsMoreFrictionThanTheMeanWallVelocityGives()
+        {
+            // Surge without circulation: a closed string of D_i/D_o = ½ displaces u = −V·κ²/(1 − κ²) = −V/3. The perimeter-weighted
+            // mean wall velocity, V/3, was used before; the relative velocity is then 2V/3
+            var model = new GeneralizedNewtonianWallFriction();
+            const double d = 0.5 * HoleDiameter;
+            double Total(WallShearStresses s) => (s.InnerWall * d + s.OuterWall * HoleDiameter) / (d + HoleDiameter);
+            (double Ratio, FlowRegime Regime) Compare(IRheologyModel rheology, double v)
+            {
+                WallShearStresses now = model.Evaluate(Moving(rheology, -v / 3.0, v, stringDiameter: d));
+                double before = Total(model.Evaluate(Moving(rheology, -2.0 * v / 3.0, 0.0, stringDiameter: d)));
+                return (Total(now) / before, now.Regime);
+            }
+            var laminar = Compare(new NewtonianRheology(0.05), 0.3);
+            var mud = Compare(new HerschelBulkleyRheology(5.0, 0.3, 0.65), 0.3);
+            var turbulent = Compare(new HerschelBulkleyRheology(0.5, 0.02, 0.8), 5.0);
+            TestContext.Out.WriteLine($"friction over that of the mean wall velocity: Newtonian {laminar}, Herschel–Bulkley {mud}, thin Herschel–Bulkley {turbulent}");
+            Assert.Multiple(() =>
+            {
+                Assert.That(laminar.Regime, Is.EqualTo(FlowRegime.Laminar));
+                Assert.That(laminar.Ratio, Is.EqualTo(1.082).Within(0.001));
+                Assert.That(mud.Regime, Is.EqualTo(FlowRegime.Laminar));
+                Assert.That(mud.Ratio, Is.InRange(1.0, 1.082), "less than proportional for a shear-thinning fluid");
+                Assert.That(turbulent.Regime, Is.EqualTo(FlowRegime.Turbulent));
+                Assert.That(turbulent.Ratio, Is.InRange(1.2, 1.5));
+            });
+        }
+
         [Test]
         public void FitsAreReproducedAtTheirConditionsAndInterpolatedBetween()
         {

@@ -621,7 +621,7 @@ $$
 
 - **Transition ($2100<Re<4000$):** $\tau=(1-w)\,\tau_{lam}+w\,\tau_{turb}$, with $w=(Re-2100)/1900$.
 
-**Generalised Newtonian fluids** (`SubModels/WallFriction/GeneralizedNewtonianWallFriction.cs`). The laws come from the package `OSDC.DotnetLibraries.Drilling.Rheology`. An annulus is treated as a narrow slot of gap $h=(D_o-D_i)/2$, and $v=u-\bar V$ is the velocity relative to the walls.
+**Generalised Newtonian fluids** (`SubModels/WallFriction/GeneralizedNewtonianWallFriction.cs`). The laws come from the package `OSDC.DotnetLibraries.Drilling.Rheology`. An annulus is treated as a narrow slot of gap $h=(D_o-D_i)/2$, and $v$ is the velocity relative to the walls: $v=u-V_o$ for walls at the same velocity, and the moving string is treated below.
 - **Laminar flow:** the Rabinowitsch–Mooney relation between the nominal wall shear rate and the wall stress $\tau_w$:
 
 $$
@@ -644,7 +644,21 @@ G_T=\frac{2f\rho v^2}{D_h}
 $$
 
 - **Transition:** $G=G_L+w\,\max(0,G_T-G_L)$, with $w=\mathrm{clamp}\left((Re'-Re_L)/(Re_T-Re_L),0,1\right)$. $G_T$ is evaluated at $\max(Re',Re_T)$.
-- **Wall stresses.** Both walls carry $\tau_w=D_hG/4$, so the total friction is exact but its split between the string and the hole is not.
+- **Wall stresses.** Both walls carry $\tau_w=D_hG/4$, so for walls at rest the total friction is that of the correlations, but its split between the string and the hole is approximate.
+- **Moving string.** The friction is first evaluated at $v=u-V_c$, where $k$ is the laminar clinging constant of the annulus:
+
+$$
+V_c=V_o+k\,(V_i-V_o),\qquad k=-\frac{1}{2\ln\kappa}-\frac{\kappa^2}{1-\kappa^2},\qquad \kappa=\frac{D_i}{D_o}
+$$
+
+  - With no pressure gradient, a string moving at $V$ drags a Newtonian fluid along at the mean velocity $kV$. The laminar rule is therefore exact for a Newtonian fluid, apart from the slot approximation, and an approximation for other fluids.
+  - Laminar flow keeps this stress $\tau_c$ on both walls. Otherwise each wall also drags the fluid at its own relative velocity, with $w$ the turbulence weight of the flow at $u-V_c$ and $\tau_w(v)$ the stress above at the velocity $v$:
+
+$$
+\tau_i=(1-w)\,\tau_c+w\,\tau_w(u-V_i),\qquad \tau_o=(1-w)\,\tau_c+w\,\tau_w(u-V_o)
+$$
+
+  - The factors for eccentricity and rotation use $Re'$, $n'$ and $w$ of the flow at $u-V_c$.
 - **Regularisation.** Below 1 cm/s the stress falls linearly to zero. A yield-stress fluid at rest therefore creeps slowly instead of standing.
 
 **Tool joints.** The expansion and contraction at each joint are spread along the pipe, $K_d=n_j\,K(\sigma)$:
@@ -837,12 +851,12 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `GroundworkTests` | The PVT polynomial, its guard and its inversion; the hydrostatic march: $\rho g\,\mathrm{TVD}$ in a deviated well, the exponential solution at constant compressibility, fourth order in the step; the ECD uses gauge pressure; flow-rate set points at suction conditions |
 | `SingleConduitTests` | A fluid at rest stays at rest; a pressure step arrives after $L/c$ and reflects with the right sign at closed and pressure ends; the Joukowsky surge of an instant valve closure; laminar (Hagen–Poiseuille) and turbulent (Darcy–Weisbach with Colebrook–White) steady states, with an error that decreases with the grid spacing; the mass balance of a pipe being filled; no damping at Courant number 1 and first-order damping in $\Delta s$ otherwise; the CFL limit and the sub-steps; steady flow along a temperature gradient; reflection and transmission at an area change |
 | `NewtonianWallFrictionTests` | $8\mu u/D$; Colebrook–White; the transition blend; the laminar annulus of Lamb; Darcy–Weisbach in the annulus; Couette–Poiseuille with a moving inner wall |
-| `NonNewtonianFrictionTests` | Buckingham–Reiner for Bingham pipe flow; Herschel–Bulkley and Quemada reference cases in pipes and annuli; a yield stress holds a static column up to $4\tau_yL/D$; no jump of the wall stress across regimes; the Newtonian limit; fits per pressure and temperature, and their interpolation |
+| `NonNewtonianFrictionTests` | Buckingham–Reiner for Bingham pipe flow; Herschel–Bulkley and Quemada reference cases in pipes and annuli; a yield stress holds a static column up to $4\tau_yL/D$; no jump of the wall stress across regimes; the Newtonian limit; fits per pressure and temperature, and their interpolation; with a moving string: the clinging of the exact laminar Newtonian solution, the stress of each wall in turbulent flow, and no jump across regimes |
 | `UTubeTests` | Steady circulation against the march and the ECD; pump start and stop, with the pit balance; trapped pressure; reverse flow; convergence of the node clusters |
 | `DrillStringInteriorTests` | The geometry; SPP against the march; the travel time; the Joukowsky bound on a pump stop; the lumped laws; the inverse of the orifice law; continuity of the tool losses |
 | `ColumnSeparationTests` | A closed pipe draining through a valve separates and conserves mass; mud free-falls in the string after the pumps stop and refills when they restart |
 | `AnnularCorrectionTests` | The eccentricity and rotation factors and the Taylor number equal the thesis values; the Taylor number uses the viscosity behind $Re'$; the eccentricity factor is within 2 % ($\kappa\le0.7$) and 6 % ($\kappa=0.9$) of the exact laminar Newtonian solution for $e\le0.95$; inputs outside the fitted ranges are reported |
-| `MovingStringTests` | A string at rest keeps its state and circulates like the static layout; running in displaces the closed volume of the string, with or without a float valve; a tripping cycle returns the pit; drilling appends grid points; a new stand lengthens the top; the check valve stops reverse flow; mode `OneWay` follows a new element added by the mechanics and leaves the mechanics unchanged |
+| `MovingStringTests` | A string at rest keeps its state and circulates like the static layout; running in displaces the closed volume of the string, with or without a float valve; a tripping cycle returns the pit; drilling appends grid points; a new stand lengthens the top; the check valve stops reverse flow; running in raises the bottom-hole pressure with a yield-stress mud and with a thin mud in circulation; mode `OneWay` follows a new element added by the mechanics and leaves the mechanics unchanged |
 | `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; mode `TwoWay` is rejected |
 
 **Not yet tested.**

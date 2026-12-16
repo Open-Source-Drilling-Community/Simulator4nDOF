@@ -10,6 +10,8 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditi
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedElements;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
 {
@@ -235,6 +237,61 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 // The scheme does not conserve the trapezoidal inventory exactly where waves cross area jumps (the
                 // stage 3 layout shows the same drift in a pump start-up): bounded relative to the mass displaced
                 Assert.That(Math.Abs(well.InventoryResidual), Is.LessThan(0.01 * displaced), "inventory");
+            });
+        }
+
+        /// <summary>The wall friction at the velocity relative to the perimeter-weighted mean wall velocity, the rule used before.</summary>
+        private sealed class MeanWallVelocityFriction(IWallFrictionModel friction) : IWallFrictionModel
+        {
+            public WallShearStresses Evaluate(in WallFrictionContext context) => friction.Evaluate(context with
+            {
+                BulkVelocity = context.BulkVelocity - (context.InnerDiameter * context.InnerWallVelocity + context.OuterDiameter * context.OuterWallVelocity) / (context.InnerDiameter + context.OuterDiameter),
+                InnerWallVelocity = 0.0,
+                OuterWallVelocity = 0.0
+            });
+        }
+
+        [TestCase("yield-stress mud", 0.0, 0.5)]
+        [TestCase("thin mud", 40.0, 1.0)]
+        public void RunningInRaisesTheBottomHolePressureOfANonNewtonianMud(string mud, double massRate, double speed)
+        {
+            // A string with a float valve run in at a constant speed, pumps off or circulating. The surge is the rise of the
+            // bottom-hole pressure from the steady state of the string at rest, averaged over 20 to 30 s
+            IRheologyModel rheology = mud == "thin mud" ? new HerschelBulkleyRheology(0.5, 0.02, 0.8) : new HerschelBulkleyRheology(5.0, 0.3, 0.65);
+            HydraulicSubModels newtonian = HydraulicFixtures.SubModels(0.02);
+            const double step = 0.02;
+            double Surge(IWallFrictionModel annulusFriction, double velocity)
+            {
+                var models = new HydraulicSubModels
+                {
+                    LiquidPvt = newtonian.LiquidPvt,
+                    SoundSpeed = newtonian.SoundSpeed,
+                    Rheology = new ConstantRheologyProvider(rheology),
+                    PipeFriction = new GeneralizedNewtonianWallFriction(),
+                    AnnulusFriction = annulusFriction,
+                    Thermal = newtonian.Thermal
+                };
+                var well = new MovingWell(models, massRate, SmoothStart(velocity, 1.0), topOfString: -30.0, checkValve: true, outletPressure: BackPressure, timeStep: step);
+                double initial = well.System.BitOutletNode.Pressure, mean = 0.0;
+                const int steps = 1500, averaged = 500;
+                for (int k = 0; k < steps; k++)
+                {
+                    well.Advance(step);
+                    if (k >= steps - averaged)
+                        mean += well.System.BitOutletNode.Pressure / averaged;
+                }
+                return mean - initial;
+            }
+            double still = Surge(new GeneralizedNewtonianWallFriction(), 0.0);
+            double surge = Surge(new GeneralizedNewtonianWallFriction(), speed);
+            double before = Surge(new MeanWallVelocityFriction(new GeneralizedNewtonianWallFriction()), speed);
+            TestContext.Out.WriteLine($"{mud}, {massRate} kg/s, run in at {speed} m/s: surge {surge / 1e5:F3} bar, with the mean wall velocity {before / 1e5:F3} bar ({100.0 * (surge / before - 1.0):F1} %); string at rest {still / 1e5:F3} bar");
+            Assert.Multiple(() =>
+            {
+                Assert.That(double.IsFinite(surge), "the hydraulics stays finite");
+                Assert.That(Math.Abs(still), Is.LessThan(0.05 * surge), "no drift with the string at rest");
+                Assert.That(surge, Is.GreaterThan(before), "more drag than at the mean wall velocity");
+                Assert.That(surge, Is.LessThan(1.6 * before), "within the ratio of the wall friction");
             });
         }
 

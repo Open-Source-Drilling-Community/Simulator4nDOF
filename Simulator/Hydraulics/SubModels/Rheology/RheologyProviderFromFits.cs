@@ -18,8 +18,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology
     /// fits and the local conditions; <see cref="GeneralizedNewtonianWallFriction"/> then computes the wall stress with each
     /// neighbouring fit at the same velocity and interpolates those stresses: linearly in temperature along each measured
     /// pressure, then linearly in pressure. Outside the measured range the nearest fits' values are held
-    /// (<see cref="FitExtrapolation.HoldEndValue"/>), so the friction never decreases with velocity; NORCE Models' capped
-    /// linear extension can make it decrease there.
+    /// (<see cref="FitExtrapolation.HoldEndValue"/>), so the friction never decreases with velocity; the
+    /// package's default, a capped linear extension, can make it decrease there.
     /// </para>
     /// </summary>
     public sealed class RheologyProviderFromFits : IRheologyProvider

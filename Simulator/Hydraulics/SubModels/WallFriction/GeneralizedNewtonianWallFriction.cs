@@ -17,9 +17,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     ///   Dodge–Metzner friction factor with Reed–Pilehvari roughness and n′ ≥ 0.2.</item>
     ///   <item><b>Transition:</b> the laminar gradient plus a Reynolds-weighted share of the turbulent excess, so the stress is
     ///   continuous and never below the laminar one.</item>
-    ///   <item><b>Moving walls (D6):</b> the stress is evaluated at the velocity relative to the perimeter-weighted mean wall
-    ///   velocity V̄ = (D_i·V_i + D_o·V_o)/(D_i + D_o), and both walls carry the mean wall stress τ = (D_h/4)·dp/ds. The exact
-    ///   Couette–Poiseuille flow is left to the clinging models of stage 6.</item>
+    ///   <item><b>Moving walls of an annulus:</b> the friction is first evaluated at the velocity relative to V_c = V_o + k·(V_i − V_o),
+    ///   with k the <see cref="LaminarClingingConstant"/> of the annulus, and both walls carry the mean wall stress τ = (D_h/4)·dp/ds. Laminar flow keeps that stress τ_c,
+    ///   which is exact for a Newtonian fluid but for the slot approximation, and an approximation for other fluids.
+    ///   Outside laminar flow each wall gets (1 − w)·τ_c + w·τ(u − V_wall), with w the <see cref="TurbulenceWeight"/> of
+    ///   the flow relative to V_c and τ(u − V_wall) the stress at the velocity relative to that wall. Walls moving at the
+    ///   same velocity give the stress at the velocity relative to them.</item>
     ///   <item><b>Fits at several (p, T) (D8):</b> for a <see cref="FitInterpolatedRheology"/> the stress is computed with each
     ///   neighbouring fit at the same velocity, and interpolated.</item>
     ///   <item><b>Yield stress (D7):</b> the law's stress tends to τ_y as the relative velocity tends to zero, a jump the
@@ -32,9 +35,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// A <see cref="NewtonianRheology"/> is accepted as the Newtonian law; other rheologies must be a <see cref="LawRheology"/>
     /// or a <see cref="FitInterpolatedRheology"/>.
     /// <para>
-    /// The stresses report the Metzner–Reed Re′, n′, the Guillot weight of the turbulent law and μ′ = ρ·|u − V̄|·D_h/Re′ at
-    /// the velocity the stress was computed at (the regularisation velocity near rest), for the corrections of an annulus
-    /// (stage 7). Between fits they are interpolated as the stress is, and only when the context requests them.
+    /// The stresses report the Metzner–Reed Re′, n′, the Guillot weight of the turbulent law and μ′ = ρ·|u − V_c|·D_h/Re′ at
+    /// the velocity relative to V_c (the regularisation velocity near rest), for the corrections of an annulus
+    /// (stage 7). Between fits they are interpolated as the stress is, and only when the context requests them or the
+    /// moving walls need the weight.
     /// </para>
     /// </remarks>
     public sealed class GeneralizedNewtonianWallFriction : IWallFrictionModel
@@ -78,66 +82,78 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 throw new ArgumentOutOfRangeException(nameof(context), "The inner diameter must be smaller than the outer diameter.");
             Conduit conduit = annulus ? Conduit.Annulus(context.OuterDiameter, innerDiameter) : Conduit.Pipe(context.OuterDiameter);
 
-            // V̄ = V_o + D_i/(D_i + D_o)·(V_i − V_o): exactly V_o when both walls move together, so a fluid moving with them
-            // has exactly zero relative velocity and no yield stress
-            double meanWallVelocity = annulus
-                ? context.OuterWallVelocity + innerDiameter / (innerDiameter + context.OuterDiameter) * (context.InnerWallVelocity - context.OuterWallVelocity)
+            double roughness = Math.Max(0.0, context.Roughness);
+
+            // V_c = V_o + k·(V_i − V_o): exactly V_o when both walls move together, so a fluid moving with them has exactly
+            // zero relative velocity and no yield stress, and a string at rest keeps the friction of still walls bit for bit
+            double wallDifference = annulus ? context.InnerWallVelocity - context.OuterWallVelocity : 0.0;
+            bool sheared = wallDifference != 0.0;
+            double clingingVelocity = sheared
+                ? context.OuterWallVelocity + LaminarClingingConstant(innerDiameter, context.OuterDiameter) * wallDifference
                 : context.OuterWallVelocity;
-            double velocity = context.BulkVelocity - meanWallVelocity;
-            // Regularisation: below the regularisation velocity, the stress at that velocity scaled by |u|/u_reg
-            double scale = 1.0;
-            if (Math.Abs(velocity) < regularizationVelocity)
-            {
-                scale = Math.Abs(velocity) / regularizationVelocity;
-                velocity = velocity < 0.0 ? -regularizationVelocity : regularizationVelocity;
-            }
-            var input = new FlowInput(conduit, context.Density, velocity, Math.Max(0.0, context.Roughness));
+            (FlowInput input, double scale) = Regularised(conduit, context.Density, context.BulkVelocity - clingingVelocity, roughness);
 
             double stress;
             FlowRegime regime;
             // Flow parameters for the corrections of an annulus (stage 7): Re′ and n′ of the laminar flow curve
             double reynolds, index;
-            switch (context.Rheology)
+            if (context.Rheology is FitInterpolatedRheology interpolated)
             {
-                case FitInterpolatedRheology interpolated:
-                    stress = interpolated.Interpolate(input, static (flow, rheology) => Flow(rheology, flow).WallShearStress);
-                    // the most developed regime among the fits that contribute
-                    regime = interpolated.Provider.Interpolation.FitsUsed(interpolated.Pressure, interpolated.Temperature)
-                        .Select(fit => Regime(Flow(interpolated.Provider.Fits[fit].Rheology, input).Regime))
-                        .Max();
-                    // Re′ and n′ interpolated as the stress is, from the laminar flow curve of each fit; two more passes
-                    // over the fits, so only when the caller asks for them
-                    if (context.FlowParametersRequested)
-                    {
-                        reynolds = interpolated.Interpolate(input, static (flow, rheology) => LaminarReynoldsNumber(rheology, flow));
-                        index = interpolated.Interpolate(input, static (flow, rheology) => rheology.FlowCurve(flow.Conduit.Shape).FlowBehaviourIndex(Math.Abs(flow.Conduit.NominalShearRate(flow.Velocity))));
-                    }
-                    else
-                    {
-                        reynolds = 0.0;
-                        index = 1.0;
-                    }
-                    break;
-                case LawRheology law:
-                    (stress, regime, reynolds, index) = Unpack(Flow(law, input));
-                    break;
-                case NewtonianRheology newtonian:
-                    (stress, regime, reynolds, index) = Unpack(Flow(Newtonian(newtonian.Viscosity), input));
-                    break;
-                default:
-                    throw new ArgumentException(
-                        $"GeneralizedNewtonianWallFriction needs a package-backed rheology (LawRheology, FitInterpolatedRheology or NewtonianRheology), not {context.Rheology.GetType().Name}.",
-                        nameof(context));
+                stress = Stress(interpolated, input);
+                // the most developed regime among the fits that contribute
+                regime = interpolated.Provider.Interpolation.FitsUsed(interpolated.Pressure, interpolated.Temperature)
+                    .Select(fit => Regime(Flow(interpolated.Provider.Fits[fit].Rheology, input).Regime))
+                    .Max();
+                // Re′ and n′ interpolated as the stress is, from the laminar flow curve of each fit; two more passes
+                // over the fits, so only when the caller asks for them or the moving walls need the weight
+                if (context.FlowParametersRequested || (sheared && regime != FlowRegime.Laminar))
+                {
+                    reynolds = interpolated.Interpolate(input, static (flow, rheology) => LaminarReynoldsNumber(rheology, flow));
+                    index = interpolated.Interpolate(input, static (flow, rheology) => rheology.FlowCurve(flow.Conduit.Shape).FlowBehaviourIndex(Math.Abs(flow.Conduit.NominalShearRate(flow.Velocity))));
+                }
+                else
+                {
+                    reynolds = 0.0;
+                    index = 1.0;
+                }
+            }
+            else
+            {
+                (stress, regime, reynolds, index) = Unpack(Flow(Law(context.Rheology), input));
             }
             stress *= scale;
-            return new WallShearStresses(annulus ? stress : 0.0, stress, regime)
+            double weight = TurbulenceWeight(reynolds, index);
+
+            // Outside laminar flow each wall of a sheared annulus drags the fluid at its own relative velocity. The core
+            // weights the two stresses with the wetted perimeters
+            double innerStress = annulus ? stress : 0.0, outerStress = stress;
+            if (sheared && weight > 0.0)
+            {
+                innerStress = (1.0 - weight) * stress + weight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.InnerWallVelocity, roughness);
+                outerStress = (1.0 - weight) * stress + weight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.OuterWallVelocity, roughness);
+            }
+            return new WallShearStresses(innerStress, outerStress, regime)
             {
                 ReynoldsNumber = reynolds,
                 FlowBehaviourIndex = index,
-                TurbulenceWeight = TurbulenceWeight(reynolds, index),
-                // μ′ = ρ·|v|·D_h/Re′ at the velocity the stress was computed at
-                ApparentViscosity = reynolds > 0.0 ? context.Density * Math.Abs(velocity) * conduit.HydraulicDiameter / reynolds : 0.0
+                TurbulenceWeight = weight,
+                // μ′ = ρ·|v|·D_h/Re′ at the velocity relative to V_c
+                ApparentViscosity = reynolds > 0.0 ? context.Density * Math.Abs(input.Velocity) * conduit.HydraulicDiameter / reynolds : 0.0
             };
+        }
+
+        /// <summary>
+        /// Laminar clinging constant k of a concentric annulus, with κ = D_i/D_o: k = −1/(2·ln κ) − κ²/(1 − κ²), between 0
+        /// for a thin string and ½ for a narrow gap. A string moving at V drags a Newtonian fluid along at the mean velocity
+        /// k·V when there is no pressure gradient, so the friction depends on u − k·V.
+        /// </summary>
+        /// <param name="innerDiameter">String outer diameter, 0 &lt; D_i &lt; D_o [m].</param>
+        /// <param name="outerDiameter">Casing or hole inner diameter [m].</param>
+        public static double LaminarClingingConstant(double innerDiameter, double outerDiameter)
+        {
+            double ratio = innerDiameter / outerDiameter;
+            double squared = ratio * ratio;
+            return -0.5 / Math.Log(ratio) - squared / (1.0 - squared);
         }
 
         /// <summary>
@@ -165,6 +181,41 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         }
 
         private readonly record struct FlowInput(Conduit Conduit, double Density, double Velocity, double Roughness);
+
+        /// <summary>
+        /// The flow to evaluate for a relative velocity, and the factor on its stress: below the regularisation velocity, the
+        /// flow at that velocity and |v|/v_reg.
+        /// </summary>
+        private (FlowInput Input, double Scale) Regularised(Conduit conduit, double density, double velocity, double roughness)
+        {
+            double scale = 1.0;
+            if (Math.Abs(velocity) < regularizationVelocity)
+            {
+                scale = Math.Abs(velocity) / regularizationVelocity;
+                velocity = velocity < 0.0 ? -regularizationVelocity : regularizationVelocity;
+            }
+            return (new FlowInput(conduit, density, velocity, roughness), scale);
+        }
+
+        /// <summary>Regularised wall shear stress at a relative velocity.</summary>
+        private double StressAt(IRheologyModel rheology, Conduit conduit, double density, double velocity, double roughness)
+        {
+            (FlowInput input, double scale) = Regularised(conduit, density, velocity, roughness);
+            return scale * (rheology is FitInterpolatedRheology interpolated ? Stress(interpolated, input) : Flow(Law(rheology), input).WallShearStress);
+        }
+
+        private static double Stress(FitInterpolatedRheology interpolated, FlowInput input) =>
+            interpolated.Interpolate(input, static (flow, rheology) => Flow(rheology, flow).WallShearStress);
+
+        /// <summary>The package law behind a rheology that is not interpolated between fits.</summary>
+        private LawRheology Law(IRheologyModel rheology) => rheology switch
+        {
+            LawRheology law => law,
+            NewtonianRheology newtonian => Newtonian(newtonian.Viscosity),
+            _ => throw new ArgumentException(
+                $"GeneralizedNewtonianWallFriction needs a package-backed rheology (LawRheology, FitInterpolatedRheology or NewtonianRheology), not {rheology.GetType().Name}.",
+                nameof(rheology))
+        };
 
         private static ConduitFlow Flow(LawRheology rheology, FlowInput input) =>
             PackageFriction.Evaluate(rheology.FlowCurve(input.Conduit.Shape), input.Conduit, input.Density, input.Velocity, input.Roughness);

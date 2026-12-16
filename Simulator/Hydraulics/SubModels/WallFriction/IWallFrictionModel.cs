@@ -80,7 +80,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         /// <summary>Share of the turbulent law in the stresses, 0 in laminar and 1 in turbulent flow [-].</summary>
         public double TurbulenceWeight { get; init; }
 
-        /// <summary>Apparent viscosity behind Re′, ρ·|u − V̄|·D_h/Re′ [Pa·s]; a law may leave it at 0 at rest.</summary>
+        /// <summary>Apparent viscosity behind Re′, ρ·|u − V|·D_h/Re′ with V the wall velocity the law uses [Pa·s]; a law may leave it at 0 at rest.</summary>
         public double ApparentViscosity { get; init; }
     }
 
