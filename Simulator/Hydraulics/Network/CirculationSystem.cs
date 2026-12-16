@@ -92,6 +92,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>Discharge coefficient of the bit nozzles.</summary>
         public double BitDischargeCoefficient { get; init; } = Orifice.DefaultDischargeCoefficient;
+
+        /// <summary>
+        /// State of the mechanics at the start, for a string that moves (coupling mode OneWay, stage 6): the
+        /// string interior then follows the pipe and the annulus and the open hole are one wellbore grid fixed in
+        /// MD (note D2). Null for a string at rest (stages 3 to 5), whose annulus is cut at every diameter change.
+        /// </summary>
+        public Coupling.MechanicalToHydraulic? Kinematics { get; init; }
+
+        /// <summary>MDs at which the hole diameter changes [m], for the wellbore grid of a moving string.</summary>
+        public IReadOnlyList<double>? HoleSectionBottomDepths { get; init; }
+
+        /// <summary>A check valve (float valve) above the bit nozzles, which stops reverse flow into the string.</summary>
+        public bool BitCheckValve { get; init; }
     }
 
     /// <summary>A quantity tabulated against measured depth, interpolated linearly and held constant outside.</summary>
@@ -167,11 +180,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             Downward = downward;
         }
 
-        /// <summary>MD of the top [m].</summary>
-        public double TopDepth { get; }
+        /// <summary>MD of the top [m]; it follows the string in a branch that moves with it (stage 6).</summary>
+        public double TopDepth { get; internal set; }
 
-        /// <summary>MD of the bottom [m].</summary>
-        public double BottomDepth { get; }
+        /// <summary>MD of the bottom [m]; it follows the string in a branch that moves with it (stage 6).</summary>
+        public double BottomDepth { get; internal set; }
 
         /// <summary>Flow area [m²].</summary>
         public double Area { get; }
@@ -261,15 +274,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// closures of the transient model; the open hole is at rest.
     /// </para>
     /// </remarks>
-    public sealed class CirculationSystem
+    public sealed partial class CirculationSystem
     {
         // Items (conduits and lumped elements) in flow order: the string from its top down to N1, the annulus
         // from N2 up to the outlet
         private readonly List<Item> stringItems;
-        private readonly List<Item> annulusItems;
+        private List<Item> annulusItems;
         // Nodes between the items, one more than the items: item k joins node k (upstream) to node k + 1
         private readonly HydraulicNode[] stringNodes;
-        private readonly HydraulicNode[] annulusNodes;
+        private HydraulicNode[] annulusNodes;
         private readonly CirculationSystemDefinition definition;
         // Steady march through the closures of the transient model, for the initial state
         private readonly SteadyStateMarch march;
@@ -301,6 +314,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             Func<double, double> tvd = definition.VerticalDepthAt;
             // Sound speed along both paths for the fluid at rest: the reference the grid is designed from
             (StringSoundSpeed, AnnulusSoundSpeed) = ReferenceSoundSpeeds();
+            // A moving string (coupling mode OneWay) needs the annulus and its hole sizes for the wellbore grid
+            bool movingString = definition.Kinematics != null;
+            if (movingString)
+            {
+                if (definition.Annulus == null || definition.HoleDiameterAt == null)
+                    throw new ArgumentException("A moving string needs the annulus and the hole diameters.", nameof(definition));
+                kinematics = new Coupling.StringKinematics(definition.Kinematics!);
+            }
 
             // String interior, from the top of the string to the component above the bit
             // Each component is a pipe of its bore diameter (no inner pipe) with the distributed minor loss of its
@@ -332,8 +353,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // With an annulus (the U-tube), the open hole is a conduit when it spans at least two grid intervals;
             // a shorter one is lumped as a storage volume πD²L/4 at N2. Without annulus N2 holds the prescribed
             // pressure, so the open hole plays no role
-            bool openHoleConduit = definition.Annulus != null && openHoleLength >= grid.MinimumConduitLength(bitSoundSpeed);
-            OpenHoleStorageVolume = definition.Annulus != null && openHoleLength > 1e-6 && !openHoleConduit
+            bool openHoleConduit = !movingString && definition.Annulus != null && openHoleLength >= grid.MinimumConduitLength(bitSoundSpeed);
+            OpenHoleStorageVolume = !movingString && definition.Annulus != null && openHoleLength > 1e-6 && !openHoleConduit
                 ? 0.25 * Math.PI * openHoleDiameter * openHoleDiameter * openHoleLength
                 : 0.0;
 
@@ -356,7 +377,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             Connect(stringItems, stringNodes, downward: true);
             // Bit nozzles: an orifice of the total flow area of the nozzles, from N1 to N2, with no height change
             BitOrifice = new Orifice(drillString.BitTotalFlowArea, definition.BitDischargeCoefficient);
-            BitLink = new HydraulicLink("bit nozzles", BitOrifice, BitInletNode, BitOutletNode);
+            // With a float valve, a check valve in series with the nozzles, closing over the regularisation mass
+            // rate of the orifice (at the fluid density of the reference sound speed, about that of the mud)
+            ILumpedHydraulicElement bitElement = definition.BitCheckValve
+                ? new CheckValve(BitOrifice, ReferenceDensity() * BitOrifice.Area * BitOrifice.RegularizationVelocity)
+                : BitOrifice;
+            BitLink = new HydraulicLink(definition.BitCheckValve ? "bit nozzles and float valve" : "bit nozzles", bitElement, BitInletNode, BitOutletNode);
 
             // Links of the network so far: the lumped items of the string and the bit nozzles
             var links = new List<HydraulicLink>();
@@ -364,7 +390,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             links.Add(BitLink);
 
             // Annulus from the bit to the outlet, and the open hole
-            if (definition.Annulus != null)
+            if (movingString)
+            {
+                // A moving string: the annulus and the open hole are one wellbore grid fixed in MD, split at the
+                // grid point nearest to the bit (note D2 section 2)
+                (annulusItems, annulusNodes) = BuildMovingWellbore();
+                OutletNode = annulusNodes[^1];
+            }
+            else if (definition.Annulus != null)
             {
                 // Each annular section lies between the hole (or casing) wall and the outer diameter of the string,
                 // with the distributed minor loss of the tool joints; tool constants only apply inside the string
@@ -420,15 +453,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
 
             // The network: every conduit (string, annulus and open hole), every node and every link
-            var branches = stringItems.Concat(annulusItems).Where(item => item.Branch != null).Select(item => item.Branch!).ToList();
-            if (OpenHole != null)
-                branches.Add(OpenHole);
-            var nodes = AllNodes().ToList();
-            Network = new HydraulicNetwork(branches, nodes, links, grid.TargetCourantNumber);
+            networkLinks = links;
+            Network = new HydraulicNetwork(AllBranches(), AllNodes().ToList(), links, grid.TargetCourantNumber);
             // Segments along MD, for the profiles reported along the string and the annulus
-            StringPath = stringItems.Select(item => Segment(item, downward: true)).ToList();
-            AnnulusPath = annulusItems.Select(item => Segment(item, downward: false)).ToList();
+            stringPath = stringItems.Select(item => Segment(item, downward: true)).ToList();
+            annulusPath = annulusItems.Select(item => Segment(item, downward: false)).ToList();
+            // A moving string: positions, volumes and pieces of the start (stage 6)
+            if (kinematics != null)
+                InitializeMovingGeometry();
         }
+
+        // Output segments of the two paths, replaced when an event of a moving string replaces a branch
+        private readonly List<PathSegment> stringPath;
+        private readonly List<PathSegment> annulusPath;
 
         /// <summary>Builds the network of a circulation system.</summary>
         public static CirculationSystem Build(CirculationSystemDefinition definition)
@@ -443,8 +480,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             return new CirculationSystem(definition);
         }
 
-        /// <summary>The network.</summary>
-        public HydraulicNetwork Network { get; }
+        /// <summary>The network; an event of a moving string (stage 6) replaces it.</summary>
+        public HydraulicNetwork Network { get; private set; }
 
         /// <summary>N0, the pump at the top of the string.</summary>
         public HydraulicNode PumpNode { get; }
@@ -459,7 +496,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public HydraulicNode OutletNode { get; }
 
         /// <summary>Closed end at the bottom of an open hole long enough to be a conduit; null otherwise.</summary>
-        public HydraulicNode? HoleBottomNode { get; }
+        public HydraulicNode? HoleBottomNode { get; private set; }
 
         /// <summary>The bit nozzles, from N1 to N2.</summary>
         public HydraulicLink BitLink { get; }
@@ -468,10 +505,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public Orifice BitOrifice { get; }
 
         /// <summary>The open hole below the bit when it is a conduit; null otherwise.</summary>
-        public ConduitBranch? OpenHole { get; }
+        public ConduitBranch? OpenHole { get; private set; }
 
         /// <summary>Volume of an open hole lumped into storage at N2 [m³]; zero otherwise.</summary>
-        public double OpenHoleStorageVolume { get; }
+        public double OpenHoleStorageVolume { get; private set; }
 
         /// <summary>Nodes along the string, from the pump N0 to N1 above the nozzles.</summary>
         public IReadOnlyList<HydraulicNode> StringNodes => stringNodes;
@@ -480,16 +517,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public IReadOnlyList<HydraulicNode> AnnulusNodes => annulusNodes;
 
         /// <summary>The string interior from the top to N1.</summary>
-        public IReadOnlyList<PathSegment> StringPath { get; }
+        public IReadOnlyList<PathSegment> StringPath => stringPath;
 
         /// <summary>The annulus from N2 to the outlet; empty without annulus.</summary>
-        public IReadOnlyList<PathSegment> AnnulusPath { get; }
+        public IReadOnlyList<PathSegment> AnnulusPath => annulusPath;
 
-        /// <summary>MD of the bit [m].</summary>
-        public double BitDepth => definition.String.BitDepth;
+        /// <summary>MD of the bit [m]; that of the moving string in coupling mode OneWay.</summary>
+        public double BitDepth => kinematics != null ? kinematics.BitDepth : definition.String.BitDepth;
 
-        /// <summary>MD of the top of the string [m].</summary>
-        public double StringTopDepth => definition.String.TopDepth;
+        /// <summary>MD of the top of the string [m]; that of the moving string in coupling mode OneWay.</summary>
+        public double StringTopDepth => kinematics != null ? stringPath[0].TopDepth : definition.String.TopDepth;
+
+        /// <summary>MD of N2, where the bottomhole pressure is read [m]: the bit, or the wellbore grid point the bit is snapped to.</summary>
+        public double BottomholeNodeDepth => kinematics != null ? wellboreDepth[bitPoint] : definition.String.BitDepth;
 
         /// <summary>MD of the annulus outlet [m]; the bit depth without annulus.</summary>
         /// <remarks>The top of the last annulus item, the shallowest in the upward flow order.</remarks>
@@ -563,7 +603,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Pressure at N1 that drives ṁ through the orifice into N2, at the fluid temperature at the bit and
             // with no height change
             double bitTemperature = TemperatureAt(BitDepth, time);
-            pressure = march.UpstreamPressureOfElement(BitOrifice, massRate, pressure, 0.0, bitTemperature);
+            pressure = march.UpstreamPressureOfElement(BitOrifice, massRate, pressure, BitLink.VerticalDepthChange, bitTemperature);
             if (BitInletNode.HoldsOwnPressure)
                 BitInletNode.InitializePressure(pressure);
 
@@ -621,6 +661,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Temperature of the thermal model at an MD [K]; only T is read, so dz/ds = 1 is a placeholder.</summary>
         private double TemperatureAt(double measuredDepth, double time) =>
             definition.SubModels.Thermal.Evaluate(new ThermalContext { VerticalDepth = definition.VerticalDepthAt(measuredDepth), VerticalDepthGradient = 1.0, Time = time }).Temperature;
+
+        // The links of the network, kept for the rebuilds of a moving string
+        private readonly List<HydraulicLink> networkLinks;
+
+        /// <summary>Every conduit of the system: the string, the annulus and the open hole.</summary>
+        private List<ConduitBranch> AllBranches()
+        {
+            var branches = stringItems.Concat(annulusItems).Where(item => item.Branch != null).Select(item => item.Branch!).ToList();
+            if (OpenHole != null)
+                branches.Add(OpenHole);
+            return branches;
+        }
+
+        /// <summary>Density of the fluid at atmospheric pressure and the temperature at the outlet [kg/m³].</summary>
+        private double ReferenceDensity() =>
+            definition.SubModels.LiquidPvt.Density(HydraulicConventions.AtmosphericPressure, TemperatureAt(0.0, 0.0));
 
         /// <summary>Every node of the system once: N0 to N1 along the string, N2, the annulus nodes above N2, and the hole bottom.</summary>
         private IEnumerable<HydraulicNode> AllNodes()

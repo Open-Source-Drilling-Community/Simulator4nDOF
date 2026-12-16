@@ -539,6 +539,9 @@
           "HydraulicViscosity": {
             "type": "number",
             "format": "double"
+          },
+          "HydraulicAnnularCorrection": {
+            "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicAnnularCorrection"
           }
         },
         "additionalProperties": false
@@ -606,6 +609,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "NORCE.Drilling.Simulator4nDOF.Model.HydraulicAnnularCorrection": {
+        "enum": [
+          "None",
+          "EccentricityAndRotation"
+        ],
+        "type": "string"
       },
       "NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode": {
         "enum": [

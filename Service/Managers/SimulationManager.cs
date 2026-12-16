@@ -1174,6 +1174,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 HydraulicRheologyModel = simulation.Config.HydraulicRheologyModel,
                 // Non-positive → the 0.02 Pa·s default
                 HydraulicViscosity = simulation.Config.HydraulicViscosity > 0 ? simulation.Config.HydraulicViscosity : 0.02,
+                // None (0) is the enum default; the correction acts in mode OneWay only
+                HydraulicAnnularCorrection = simulation.Config.HydraulicAnnularCorrection,
                 // The first set point: the hydraulic model starts in steady circulation at this rate and back
                 // pressure; Solver.OuterStep then applies every set point, this one included, step by step
                 FlowRate = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].FlowRate : 0,
@@ -1427,6 +1429,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
             // is logged once, here, and the hydraulic results end at the last log before the failure
             if (solver.Hydraulics?.FailureMessage is string hydraulicFailure)
                 _logger.LogWarning("Simulation {Id}: {Message}", simulation.MetaInfo?.ID, hydraulicFailure);
+            // Inputs of the annular friction correction outside the ranges of its correlations: one warning per kind
+            foreach (string hydraulicWarning in solver.Hydraulics?.Warnings ?? Array.Empty<string>())
+                _logger.LogWarning("Simulation {Id}: {Message}", simulation.MetaInfo?.ID, hydraulicWarning);
 
             simulation.TerminationState = 1;
             simulation.Progress = 1;

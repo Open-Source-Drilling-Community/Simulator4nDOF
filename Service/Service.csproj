@@ -36,7 +36,7 @@
 	</ItemGroup>
 
 	<Target Name="CreateSwaggerJson" AfterTargets="Build" Condition="$(Configuration)=='Debug'">
-		<Exec Command="dotnet swagger tofile --output ../ModelSharedOut/json-schemas/Simulator4nDOFFullName.json $(OutputPath)$(AssemblyName).dll v1" WorkingDirectory="$(ProjectDir)" />
+		<Exec Command="dotnet exec &quot;$(NuGetPackageRoot)swashbuckle.aspnetcore.cli/8.1.1/tools/net8.0/any/dotnet-swagger.dll&quot; tofile --output ../ModelSharedOut/json-schemas/Simulator4nDOFFullName.json $(OutputPath)$(AssemblyName).dll v1" WorkingDirectory="$(ProjectDir)" />
 	</Target>
 
 </Project>

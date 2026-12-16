@@ -1,6 +1,7 @@
 using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditions;
@@ -12,7 +13,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
     /// The transient hydraulic model as <see cref="Solver"/> uses it (stage 5 of the integration plan): the
     /// U-tube of the well, built from the initial configuration, driven by flow-rate and back-pressure set
     /// points, and advanced over each outer step of the simulator. In coupling mode
-    /// <see cref="HydraulicCouplingMode.Uncoupled"/> nothing is exchanged with the mechanics.
+    /// <see cref="HydraulicCouplingMode.Uncoupled"/> nothing is exchanged with the mechanics; in mode
+    /// <see cref="HydraulicCouplingMode.OneWay"/> (stage 6) the hydraulics follows the motion of the string that
+    /// the mechanics computes, and gives nothing back.
     /// </summary>
     /// <remarks>
     /// Conventions (section 3.3 of the plan, <see cref="HydraulicConventions"/>): pressures are absolute; flow
@@ -35,19 +38,29 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         private readonly double suctionDensity;
         // TVD [m] at an MD [m], from the trajectory: hydrostatic heads of the network and ECD of the outputs
         private readonly Func<double, double> verticalDepthAt;
+        // Mass in the network at the start [kg], the reference of the inventory balance
+        private readonly double initialMass;
 
         /// <param name="configuration">Simulation configuration: drill string, fluid, depths, hydraulic options and the first set point.</param>
         /// <param name="trajectory">Trajectory, for the TVD at any MD.</param>
         /// <param name="wellbore">Casing and hole sizes.</param>
-        public HydraulicModel(Configuration configuration, SimulatorTrajectory trajectory, SimulatorWellbore wellbore)
+        /// <param name="kinematics">
+        /// State of the mechanics at the start, required in coupling mode OneWay: the string then moves (stage 6).
+        /// Ignored in the other modes.
+        /// </param>
+        public HydraulicModel(Configuration configuration, SimulatorTrajectory trajectory, SimulatorWellbore wellbore, MechanicalToHydraulic? kinematics = null)
         {
-            // Check the inputs before building anything: only the coupling modes of stage 5 are supported, and
+            // Check the inputs before building anything: only the coupling modes up to stage 6 are supported, and
             // the time step, the ramp time and the grid length must be usable values
             ArgumentNullException.ThrowIfNull(configuration);
             ArgumentNullException.ThrowIfNull(trajectory);
             ArgumentNullException.ThrowIfNull(wellbore);
-            if (configuration.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay)
-                throw new NotSupportedException($"Hydraulic coupling mode {configuration.HydraulicCouplingMode} comes with stages 6 to 9 of the integration plan; use Off or Uncoupled.");
+            if (configuration.HydraulicCouplingMode is HydraulicCouplingMode.TwoWay)
+                throw new NotSupportedException($"Hydraulic coupling mode {configuration.HydraulicCouplingMode} comes with stages 7 to 9 of the integration plan; use Off, Uncoupled or OneWay.");
+            CouplingMode = configuration.HydraulicCouplingMode;
+            if (CouplingMode == HydraulicCouplingMode.OneWay && kinematics == null)
+                throw new ArgumentException("Coupling mode OneWay needs the state of the mechanics at the start.", nameof(kinematics));
+            Kinematics = CouplingMode == HydraulicCouplingMode.OneWay ? kinematics : null;
             if (!(configuration.TimeStep > 0.0))
                 throw new ArgumentException("The outer time step must be positive.", nameof(configuration));
             if (!(configuration.HydraulicPumpRampTime >= 0.0))
@@ -70,7 +83,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             outlet = new RampedBoundaryCondition(HydraulicBoundaryKind.Pressure, OutletPressure(configuration.SurfaceBackPressure), configuration.HydraulicPumpRampTime);
 
             // Flow passages inside the string (pipe bodies, tool joints, BHA components, bit nozzles) from the top
-            // of the string to the bit, frozen at the initial configuration: the string does not move hydraulically
+            // of the string to the bit, at the initial configuration. In mode OneWay these MDs are the reference
+            // positions of the material points of the string, which then move with the mechanics
             StringGeometry = DrillStringHydraulicGeometry.FromDrillString(configuration.DrillString, configuration.BitDepth, configuration.TopOfStringPosition);
             // The mud in the annulus reaches the wellhead at MD 0 on the trajectory datum (section 3.3 of the plan).
             // When the top of the modelled string lies deeper, the annulus above it holds no string.
@@ -91,8 +105,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             // Start at t = 0 in steady circulation at the first pump rate (in hydrostatic balance when it is zero),
             // marched from the outlet pressure down the annulus, across the bit and up the string, so that the
             // simulation does not begin with a start-up transient
-            Circulation.InitializeSteadyState(initialMassRate, 0.0);
+            Circulation.InitializeSteadyState(initialMassRate, StartTime);
+            initialMass = Circulation.Network.Mass;
         }
+
+        /// <summary>Coupling mode with the mechanics.</summary>
+        public HydraulicCouplingMode CouplingMode { get; }
+
+        /// <summary>State of the mechanics at the start in coupling mode OneWay; null otherwise.</summary>
+        private MechanicalToHydraulic? Kinematics { get; }
+
+        /// <summary>Time of the initial state [s]: that of the mechanics in mode OneWay, 0 otherwise.</summary>
+        private double StartTime => Kinematics?.Time ?? 0.0;
 
         /// <summary>Closure laws.</summary>
         public HydraulicSubModels SubModels { get; }
@@ -122,7 +146,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
 
         /// <summary>Equivalent circulating density at the bit [kg/m³]; NaN above 10 m TVD.</summary>
         /// <remarks>(BHP − p_atm)/(g·TVD), with the TVD of the bit from the trajectory.</remarks>
-        public double EquivalentCirculatingDensityAtBit => HydraulicConventions.EquivalentCirculatingDensity(BottomholePressure, verticalDepthAt(Circulation.BitDepth));
+        public double EquivalentCirculatingDensityAtBit => HydraulicConventions.EquivalentCirculatingDensity(BottomholePressure, verticalDepthAt(Circulation.BottomholeNodeDepth));
 
         /// <summary>Pump rate at pump-suction conditions [m³/s].</summary>
         /// <remarks>
@@ -147,9 +171,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// The cumulative external masses are the time integrals of the external rates: negative at the outlet
         /// for the returned mass, positive at the pump for the pumped mass. −M_out − M_in is the returned minus
         /// the pumped mass, converted to a volume at the suction density. It rises, for example, with the
-        /// flow-back after the pumps stop, and falls while the well takes mud.
+        /// flow-back after the pumps stop, and falls while the well takes mud. In coupling mode OneWay, the mud that
+        /// fills each new stand at the top of the string is also taken from the pit, with the mud its closed
+        /// volume displaces when the stand lies below the outlet (stage 6 step 4).
         /// </remarks>
-        public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass) / suctionDensity;
+        public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass - Circulation.StringElementMass) / suctionDensity;
+
+        /// <summary>
+        /// Residual of the mass balance of the well since the start [kg]: M(t) − M⁰ − ∫(ṁ_pump + ṁ_outlet)dt − Σ ΔM_e
+        /// (note D2 section 5). Round-off and the trapezoidal integration in time keep it small; a growing value
+        /// points to a mass error of the scheme.
+        /// </summary>
+        public double InventoryResidual =>
+            Circulation.Network.Mass - initialMass - Circulation.PumpNode.CumulativeExternalMass - Circulation.OutletNode.CumulativeExternalMass - Circulation.EventMass;
+
+        /// <summary>Mass in the well [kg].</summary>
+        public double Mass => Circulation.Network.Mass;
 
         /// <summary>Total volume of the vapour cavities, where the liquid column has separated [m³].</summary>
         /// <remarks>Cavities at the interior points of the branches (discrete vapour cavity model) plus those at the nodes.</remarks>
@@ -160,6 +197,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
 
         /// <summary>True when the model has stopped after a failure; its outputs keep their last values.</summary>
         public bool HasFailed => FailureMessage != null;
+
+        /// <summary>
+        /// Warnings of the run so far, one per kind: the inputs of the annular friction correction that lay outside
+        /// the ranges its correlations were fitted on (stage 7, decision 2), with the MDs and times where they did.
+        /// Empty without a correction.
+        /// </summary>
+        public IReadOnlyList<string> Warnings => Circulation.CorrectionMonitor.Summaries.Select(summary => summary.Message).ToList();
 
         /// <summary>Applies the set points from now on, through the ramps.</summary>
         /// <param name="flowRate">Pump rate at pump-suction conditions [m³/s].</param>
@@ -199,6 +243,49 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                 // The solvers report what stops them (no convergence, divergence, a non-positive pressure, a CFL
                 // violation) as InvalidOperationException: record it with the time, and stop the hydraulics
                 // instead of the whole simulation
+                FailureMessage = $"The hydraulic model stopped at t = {Time:F3} s: {exception.Message}";
+            }
+        }
+
+        /// <summary>
+        /// Advances the hydraulics to the state <paramref name="end"/> of the mechanics, following the motion of the
+        /// string from the previous state (coupling mode OneWay, note D2 section 6). A failure stops the hydraulics
+        /// only, as in <see cref="Advance(double)"/>.
+        /// </summary>
+        public void Advance(MechanicalToHydraulic end)
+        {
+            ArgumentNullException.ThrowIfNull(end);
+            if (CouplingMode != HydraulicCouplingMode.OneWay)
+                throw new InvalidOperationException("The hydraulics follows the string only in coupling mode OneWay.");
+            if (HasFailed)
+                return;
+            try
+            {
+                Circulation.Advance(end);
+            }
+            catch (InvalidOperationException exception)
+            {
+                FailureMessage = $"The hydraulic model stopped at t = {Time:F3} s: {exception.Message}";
+            }
+        }
+
+        /// <summary>
+        /// The mechanics added <paramref name="addedLength"/> of string at the top (coupling mode OneWay, stage 6
+        /// step 4); <paramref name="state"/> is its state right after the change.
+        /// </summary>
+        public void AddStringElement(MechanicalToHydraulic state, double addedLength)
+        {
+            ArgumentNullException.ThrowIfNull(state);
+            if (CouplingMode != HydraulicCouplingMode.OneWay)
+                throw new InvalidOperationException("The hydraulics follows the string only in coupling mode OneWay.");
+            if (HasFailed)
+                return;
+            try
+            {
+                Circulation.AddStringElement(state, addedLength);
+            }
+            catch (InvalidOperationException exception)
+            {
                 FailureMessage = $"The hydraulic model stopped at t = {Time:F3} s: {exception.Message}";
             }
         }
@@ -257,7 +344,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                 // The same ramped instances that SetBoundaryConditions moves
                 Pump = pump,
                 Outlet = outlet,
-                BitDischargeCoefficient = configuration.BitNozzleDischargeCoefficient
+                BitDischargeCoefficient = configuration.BitNozzleDischargeCoefficient,
+                // Mode OneWay: the string moves from the state of the mechanics at the start, over a wellbore grid
+                // that knows where the hole diameter changes
+                Kinematics = Kinematics,
+                HoleSectionBottomDepths = wellbore.SectionBottomDepths,
+                BitCheckValve = configuration.HydraulicBitFloatValve
             });
     }
 }

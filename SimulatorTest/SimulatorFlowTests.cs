@@ -116,7 +116,6 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
                 AssertPinned(flow.HydrostaticStringPressure[149], 34263315.341562331, "HydrostaticStringPressure at node 149");
                 AssertPinned(flow.HydrostaticAnnulusPressure[149], 34064136.61644543, "HydrostaticAnnulusPressure at node 149");
                 AssertPinned(flow.BuoyantWeightPerLength[10], 229.03957340512483, "BuoyantWeightPerLength at node 10");
-                AssertPinned(flow.AxialBuoyancyForceChangeOfDiameters[10], -70795.670044091079, "AxialBuoyancyForceChangeOfDiameters at node 10");
                 AssertPinned(flow.dSigmaDx[10], 227.5145380791356, "dSigmaDx at element 10");
                 AssertSurfacePressures(flow, 2.5e7, 1e5);
             });

@@ -37,6 +37,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="startTime">Time of the initial state [s].</param>
         public HydraulicNetwork(IEnumerable<ConduitBranch> branches, IEnumerable<HydraulicNode> nodes, IEnumerable<HydraulicLink> links,
             double targetCourantNumber = HydraulicTimeStepping.DefaultTargetCourantNumber, double startTime = 0.0)
+            : this(branches, nodes, links, targetCourantNumber, startTime, synchronize: true)
+        {
+            // A new network: the derived quantities of the initial state are set
+        }
+
+        /// <summary>
+        /// The network of a stage 6 event, after the branches of a moving geometry were replaced: the nodes and
+        /// links keep their state (rates, counters, cavities, storage), only the topology is checked and the
+        /// clusters rebuilt.
+        /// </summary>
+        internal static HydraulicNetwork Rebuild(IEnumerable<ConduitBranch> branches, IEnumerable<HydraulicNode> nodes, IEnumerable<HydraulicLink> links,
+            double targetCourantNumber, double time) =>
+            new(branches, nodes, links, targetCourantNumber, time, synchronize: false);
+
+        private HydraulicNetwork(IEnumerable<ConduitBranch> branches, IEnumerable<HydraulicNode> nodes, IEnumerable<HydraulicLink> links,
+            double targetCourantNumber, double startTime, bool synchronize)
         {
             // Every collection must be given (an empty list of links is allowed)
             ArgumentNullException.ThrowIfNull(branches);
@@ -57,7 +73,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Sort the nodes into those solved alone and the clusters that links join (union-find)
             (simpleNodes, clusters) = BuildClusters();
             // Derived quantities of the initial state: link rates, node storage and external rates, time
-            Synchronize(startTime);
+            if (synchronize)
+                Synchronize(startTime);
+            else
+                Time = startTime;
         }
 
         /// <summary>Conduit branches.</summary>
@@ -136,7 +155,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // The tightest branch sets the limit: the time a characteristic needs to cross one interval
             double step = double.PositiveInfinity;
             foreach (ConduitBranch branch in branches)
-                step = Math.Min(step, branch.IntervalLength / branch.MaximumCharacteristicSpeed);
+                step = Math.Min(step, branch.CourantLimitedTimeStep());
             // Scaled by Cr_target ≤ 1, so that the feet of the characteristics stay within the intervals next
             // to the points they reach
             return TargetCourantNumber * step;
@@ -149,6 +168,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (!(timeStep > 0.0) || double.IsInfinity(timeStep))
                 throw new ArgumentOutOfRangeException(nameof(timeStep), "The time step must be positive and finite.");
             double newTime = Time + timeStep;
+            // 0. Interval sources of a moving geometry (stage 6), from the volumes of the two levels
+            foreach (ConduitBranch branch in branches)
+                branch.PrepareStep(timeStep);
             // 1. Explicit part, branch by branch: the characteristic constants C⁺ and C⁻ of the new level, from
             //    the current level interpolated at the feet (a foot outside its interval breaks the CFL condition
             //    and throws)

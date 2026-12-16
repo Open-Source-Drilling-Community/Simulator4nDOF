@@ -486,7 +486,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
         /// Pre-computes quantities that must be updated once per time step before the main
         /// integration loop, including:
         /// <list type="bullet">
-        ///   <item>Static axial tension at each lateral node (buoyancy, pressure differentials and Poisson effects).</item>
+        ///   <item>Static effective tension at each lateral node: the integral of the axial buoyant weight from the bit,
+        ///         and the Poisson effect of the pressures above their hydrostatic parts. The buoyant weight holds the
+        ///         pressure forces of the fluid at rest at the ends and at the changes of diameter.</item>
         ///   <item>Elastic tension and torque, recovered at the axial-torsional nodes and linearly
         ///         interpolated to the lateral nodes.</item>
         ///   <item>Pre-stress normal and binormal contact forces derived from the Frenet-Serret
@@ -515,7 +517,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // Get the current property and repeat the fist as a boundary condition
                 innerArea = parameters.Drillstring.ElementInnerArea[offPhaseIndex];
                 outerArea = parameters.Drillstring.ElementOuterArea[offPhaseIndex];
-                staticTension[i] = tensionIntegral[i] + parameters.Flow.AxialBuoyancyForceChangeOfDiameters[i];
+                staticTension[i] = tensionIntegral[i];
                 staticTension[i] += (1 - 2 * parameters.Drillstring.PoissonRatio) *
                             (
                                 outerArea * (parameters.Flow.AnnulusPressure[i] - parameters.Flow.HydrostaticAnnulusPressure[i])
@@ -550,18 +552,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 InertiaTimesYoungModulus = isFirst ?
                                 parameters.Drillstring.ElementYoungModuli[0] * parameters.Drillstring.ElementSecondMomentOfArea[0] :
                                 parameters.Drillstring.ElementYoungModuli[i - 1] * parameters.Drillstring.ElementSecondMomentOfArea[i - 1];
-                binormalForce = parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.bz[i]
-                                + parameters.Trajectory.Curvature[i] * torqueDerivative[i]
+                // The weight terms w·n_z and w·b_z are added per element below, with the element's own buoyant weight
+                binormalForce = parameters.Trajectory.Curvature[i] * torqueDerivative[i]
                                 + parameters.Trajectory.CurvatureDerivative[i] * torque[i]
                                 - 2 * InertiaTimesYoungModulus * parameters.Trajectory.CurvatureDerivative[i] * parameters.Trajectory.Torsion[i]
                                 - InertiaTimesYoungModulus * parameters.Trajectory.Curvature[i] * parameters.Trajectory.TorsionDerivative[i];
                 normalForce = parameters.Trajectory.Curvature[i] *
                                 (
                                     tension[i]
-                                    + parameters.Flow.NormalBuoyancyForceChangeOfDiameters[i]
                                     - parameters.Trajectory.Torsion[i] * torque[i]
                                 )
-                                + parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.nz[i]
                                 - InertiaTimesYoungModulus * parameters.Trajectory.CurvatureSecondDerivative[i]
                                 + InertiaTimesYoungModulus * parameters.Trajectory.Curvature[i] * (parameters.Trajectory.Torsion[i] * parameters.Trajectory.Torsion[i]);
                 //At the first step, repeat the values
@@ -583,8 +583,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // ========== Update relevant model variables ==========
                 toolFaceAngle[i] = Math.Acos(dotProduct) * signToolFace;
                 //This is equivalent of integrating with the trapezoidal rule and then getting the difference.
-                preStressNormalForce[i] = isFirst ? 0.0 : 0.5 * (oldNormalForce + normalForce) * parameters.Drillstring.ElementLength[i - 1];
-                preStressBinormalForce[i] = isFirst ? 0.0 : 0.5 * (oldBinormalForce + binormalForce) * parameters.Drillstring.ElementLength[i - 1];
+                // The buoyant weight is constant over element i − 1, so it multiplies the mean of n_z and b_z at its
+                // two nodes (the bit node has no element below it to take a weight from)
+                if (isFirst)
+                {
+                    preStressNormalForce[i] = 0.0;
+                    preStressBinormalForce[i] = 0.0;
+                }
+                else
+                {
+                    double elementLength = parameters.Drillstring.ElementLength[i - 1];
+                    double elementWeight = parameters.Flow.BuoyantWeightPerLength[i - 1];
+                    preStressNormalForce[i] = 0.5 * (oldNormalForce + normalForce
+                                                     + elementWeight * (parameters.Trajectory.nz[i - 1] + parameters.Trajectory.nz[i])) * elementLength;
+                    preStressBinormalForce[i] = 0.5 * (oldBinormalForce + binormalForce
+                                                       + elementWeight * (parameters.Trajectory.bz[i - 1] + parameters.Trajectory.bz[i])) * elementLength;
+                }
                 //Update normal and binormal values from the
                 oldNormalForce = normalForce;
                 oldBinormalForce = binormalForce;

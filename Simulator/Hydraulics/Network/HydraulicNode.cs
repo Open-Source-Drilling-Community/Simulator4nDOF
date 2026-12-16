@@ -63,7 +63,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 throw new ArgumentOutOfRangeException(nameof(storageVolume), "The storage volume must be non-negative and finite.");
             BoundaryCondition = boundaryCondition;
             StorageVolume = storageVolume;
+            nextStorageVolume = storageVolume;
         }
+
+        // Own storage volume of the level being built (stage 6: a storage whose volume the moving string changes)
+        private double nextStorageVolume;
 
         /// <summary>Name of the node.</summary>
         public string Name { get; }
@@ -71,17 +75,63 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Prescribed mass rate or pressure; null for a junction without external flow.</summary>
         public IHydraulicBoundaryCondition? BoundaryCondition { get; }
 
-        /// <summary>Lumped storage volume given to the node [m³].</summary>
-        public double StorageVolume { get; }
+        /// <summary>Lumped storage volume given to the node, at the current level [m³].</summary>
+        public double StorageVolume { get; private set; }
 
         /// <summary>Storage volume including half the volume of each attached lumped element [m³].</summary>
         public double EffectiveStorageVolume { get; private set; }
+
+        /// <summary>Effective storage volume of the level being built [m³]; equal to the current one unless the geometry moves.</summary>
+        public double NextEffectiveStorageVolume => EffectiveStorageVolume + (nextStorageVolume - StorageVolume);
+
+        /// <summary>True when the node stores fluid at either level.</summary>
+        public bool HasStorage => EffectiveStorageVolume > 0.0 || NextEffectiveStorageVolume > 0.0;
 
         /// <summary>Branch ends attached to the node.</summary>
         public IReadOnlyList<(ConduitBranch Branch, FlowPathEnd End)> Ends => ends;
 
         /// <summary>Lumped elements attached to the node.</summary>
         public IReadOnlyList<HydraulicLink> Links => links;
+
+        /// <summary>
+        /// Own storage volume at the new level (stage 6): the storage balance of the step is then
+        /// (ρ(p)·V^n+1 − ρ^n·V^n)/Δt = Σ ṁ_in (note D2 section 3).
+        /// </summary>
+        internal void SetNextStorageVolume(double volume)
+        {
+            if (!(volume >= 0.0) || double.IsInfinity(volume))
+                throw new InvalidOperationException($"Node '{Name}': the storage volume {volume} m³ is not a volume.");
+            nextStorageVolume = volume;
+        }
+
+        /// <summary>
+        /// Sets the own storage volume of the current level without a time step, at an event of stage 6 whose
+        /// mass change is booked by the caller.
+        /// </summary>
+        internal void ResetStorageVolume(double volume)
+        {
+            SetNextStorageVolume(volume);
+            EffectiveStorageVolume += volume - StorageVolume;
+            StorageVolume = volume;
+        }
+
+        /// <summary>Detaches a branch end from the node, when an event of stage 6 replaces the branch.</summary>
+        internal void Disconnect(ConduitBranch branch, FlowPathEnd end)
+        {
+            int index = ends.FindIndex(e => ReferenceEquals(e.Branch, branch) && e.End == end);
+            if (index < 0)
+                throw new ArgumentException($"The {end} of branch '{branch.Name}' is not attached to node '{Name}'.");
+            ends.RemoveAt(index);
+        }
+
+        /// <summary>Moves a node that holds its own fluid, which a moving string carries (stage 6).</summary>
+        internal void MoveOwnFluid(double temperature, double verticalDepth)
+        {
+            if (ownPvt == null)
+                return;
+            ownTemperature = temperature;
+            ownVerticalDepth = verticalDepth;
+        }
 
         /// <summary>Attaches a branch end to the node.</summary>
         /// <returns>This node, for chaining.</returns>
@@ -190,7 +240,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 (double constant, double admittance) = branch.EndCharacteristic(end);
                 double velocity = end == FlowPathEnd.Outlet ? constant - trialPressure * admittance : constant + trialPressure * admittance;
                 // Mass rate ρ·A·u at the end, with the density at the trial pressure
-                double massRate = branch.EndDensity(end, trialPressure) * branch.Area * velocity;
+                double massRate = branch.EndDensity(end, trialPressure) * branch.EndStepArea(end) * velocity;
                 // Flow towards +s enters the node at an outlet and leaves it at an inlet
                 inflow += end == FlowPathEnd.Outlet ? massRate : -massRate;
             }
@@ -254,6 +304,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         internal void Synchronize(double time)
         {
             // Storage: the node's own volume plus half the fluid volume of each lumped element attached to it
+            nextStorageVolume = StorageVolume;
             EffectiveStorageVolume = StorageVolume;
             foreach (HydraulicLink link in links)
                 EffectiveStorageVolume += 0.5 * link.Element.StorageVolume;
@@ -273,7 +324,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         internal (double Rate, double Derivative) Storage(double trialPressure, double oldDensity, double timeStep)
         {
             // No storage, no term
-            if (!(EffectiveStorageVolume > 0.0))
+            if (!HasStorage)
                 return (0.0, 0.0);
             // Density at the trial pressure and its pressure derivative, from the first branch end, or from the
             // node's own fluid when no branch end is attached
@@ -292,7 +343,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             // Rate at which the stored mass changes over the step, V·(ρ(p) − ρ_old)/Δt, and its derivative
             // with respect to the node pressure, V·(∂ρ/∂p)/Δt (the "S" of the node formula)
-            return (EffectiveStorageVolume * (density - oldDensity) / timeStep, EffectiveStorageVolume * densityPressureDerivative / timeStep);
+            double next = NextEffectiveStorageVolume;
+            if (next == EffectiveStorageVolume)
+                return (EffectiveStorageVolume * (density - oldDensity) / timeStep, EffectiveStorageVolume * densityPressureDerivative / timeStep);
+            // A volume that changes over the step (stage 6): (ρ(p)·V^n+1 − ρ_old·V^n)/Δt, and V^n+1·(∂ρ/∂p)/Δt
+            return ((next * density - EffectiveStorageVolume * oldDensity) / timeStep, next * densityPressureDerivative / timeStep);
         }
 
         /// <summary>Records the external rate of the new level, once its pressure is solved.</summary>
@@ -303,6 +358,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // External mass over the step, trapezoidal in time; then the new level becomes the current one
             CumulativeExternalMass += 0.5 * timeStep * (ExternalMassRate + nextExternalMassRate);
             ExternalMassRate = nextExternalMassRate;
+            // The storage volume of the new level becomes the current one
+            EffectiveStorageVolume = NextEffectiveStorageVolume;
+            StorageVolume = nextStorageVolume;
             CavityVolume = nextCavityVolume;
             cavityRate = nextCavityRate;
             // A node without branch ends keeps its pressure itself
@@ -329,7 +387,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 foreach (var (branch, end) in ends)
                 {
                     double velocity = branch.SetEndPressure(end, prescribed);
-                    double massRate = branch.EndDensity(end, prescribed) * branch.Area * velocity;
+                    double massRate = branch.EndDensity(end, prescribed) * branch.EndStepArea(end) * velocity;
                     inflow += end == FlowPathEnd.Outlet ? massRate : -massRate;
                 }
                 // What the node exchanges with the outside: whatever the storage takes, minus what the branches bring
@@ -348,7 +406,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             for (int k = 0; k < ends.Count; k++)
                 endDensity[k] = ends[k].Branch.Density[ends[k].End == FlowPathEnd.Outlet ? ends[k].Branch.IntervalCount : 0];
 
-            bool hasStorage = EffectiveStorageVolume > 0.0;
+            bool hasStorage = HasStorage;
             double nodePressure = double.NaN;
             double trialPressure = Pressure;
             // Fixed-point iteration: solve the node formula with the end densities frozen, recompute the densities
@@ -363,7 +421,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 {
                     var (branch, end) = ends[k];
                     (double constant, double admittance) = branch.EndCharacteristic(end);
-                    double weight = endDensity[k] * branch.Area;
+                    double weight = endDensity[k] * branch.EndStepArea(end);
                     numerator += end == FlowPathEnd.Outlet ? weight * constant : -weight * constant;
                     denominator += weight * admittance;
                 }

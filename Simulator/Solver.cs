@@ -16,6 +16,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels;
 using System.Reflection.Metadata.Ecma335;
 
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator
 {
@@ -70,9 +71,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             // initial configuration (string, bit and hole depths, wellbore, fluid, first set point) and starts in
             // steady circulation. Output keeps a reference to it so that the service can log the hydraulic
             // scalars and profiles together with those of the mechanics.
+            // In mode OneWay the hydraulics also starts from the position and motion of the string at t = 0.
             if (configuration.HydraulicCouplingMode != HydraulicCouplingMode.Off)
             {
-                hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore);
+                MechanicalToHydraulic? start = configuration.HydraulicCouplingMode == HydraulicCouplingMode.OneWay
+                    ? MechanicalToHydraulic.Capture(state, simulationParameters, 0.0)
+                    : null;
+                hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore, start);
                 output.Hydraulics = hydraulicModel;
             }
         }
@@ -128,8 +133,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 }
             }
 
-            // Hydraulics over [t, t + Δt] before the mechanics (section 3.6 of the integration plan); in mode
-            // Uncoupled nothing is written to parameters.Flow.
+            // Hydraulics over [t, t + Δt] (section 3.6 of the integration plan): in mode Uncoupled before the
+            // mechanics, in mode OneWay after it, from the motion of the string over the step (note D2 section 6).
+            // Nothing is written to parameters.Flow in either mode.
+            bool oneWay = hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay;
+            double hydraulicTime = hydraulicModel?.Time ?? 0.0;
             if (hydraulicModel != null)
             {
                 // Set points of this outer step (pump rate, back pressure), reached through the ramps from the
@@ -137,9 +145,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 hydraulicModel.SetBoundaryConditions(setPoints.FlowRate, setPoints.SurfaceBackPressure);
                 // One outer step in CFL-limited sub-steps; a hydraulic failure stops the hydraulics only and is
                 // reported by hydraulicModel.FailureMessage
-                hydraulicModel.Advance(parameters.OuterLoopTimeStep);
+                if (!oneWay)
+                    hydraulicModel.Advance(parameters.OuterLoopTimeStep);
             }
             InnerStep();
+            // Mode OneWay: the hydraulics follows the string from its state at t to its state at t + Δt
+            if (oneWay && output.SimulationHealthy)
+                hydraulicModel!.Advance(MechanicalToHydraulic.Capture(state, parameters, hydraulicTime + parameters.OuterLoopTimeStep));
             output.UpdateSSI(state.Step * parameters.OuterLoopTimeStep);
             state.Step += 1;
             return (state, output, parameters.Input);
@@ -234,6 +246,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             parameters.Wellbore.UpdateWellbore(parameters.Drillstring);
             // The model arrays depend on the discretization and on the flow properties
             drillStringModel = new LumpedElementModel(in parameters, in bitRockModel);
+            // Mode OneWay: the hydraulics lengthens the top of the string and takes the mud of the new stand from
+            // the pit (stage 6 step 4)
+            if (hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay)
+                hydraulicModel.AddStringElement(MechanicalToHydraulic.Capture(state, parameters, hydraulicModel.Time), addedLength);
         }
     }
 }

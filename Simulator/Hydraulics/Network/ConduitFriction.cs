@@ -1,4 +1,5 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 
@@ -44,5 +45,119 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Plus the minor losses spread along the conduit (tool joints), K_d·ρ·u|u|/2, which opposes the flow
             return wall + 0.5 * geometry.DistributedLossCoefficient * density * velocity * Math.Abs(velocity);
         }
+
+        /// <summary>
+        /// F_w of one piece of an interval (stage 6, note D2 section 2.9): the same law for a cross-section given
+        /// by its diameters, with the string (the inner wall of an annulus) moving axially, which is the clinging
+        /// of the annular flow to the pipe. The outer wall (casing or hole) is at rest.
+        /// </summary>
+        /// <param name="segment">Cross-section, loss coefficient and inner-wall velocity of the piece.</param>
+        /// <param name="friction">Wall-friction law of that cross-section.</param>
+        /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        public static double Force(in FrictionSegment segment, IWallFrictionModel friction, double velocity, double density, IRheologyModel rheology) =>
+            Force(segment, friction, NoAnnularCorrection.Instance, velocity, density, rheology, out _);
+
+        /// <summary>
+        /// F_w of one piece of an interval, as <see cref="Force(in FrictionSegment, IWallFrictionModel, double, double, IRheologyModel)"/>,
+        /// with the annular wall stresses multiplied by the factor of <paramref name="correction"/> for the eccentricity and
+        /// the rotation of the string in the piece (stage 7, thesis eq. 24 and 29). The distributed minor losses are not
+        /// corrected. A centred, non-rotating piece, a pipe piece and a piece without flow keep the uncorrected force.
+        /// </summary>
+        /// <param name="segment">Cross-section, loss coefficient, and velocity, eccentricity and rotation of the string in the piece.</param>
+        /// <param name="friction">Wall-friction law of that cross-section.</param>
+        /// <param name="correction">Correction of the annular friction.</param>
+        /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        /// <param name="applied">The correction applied, <see cref="AnnularCorrection.Neutral"/> where none was.</param>
+        public static double Force(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction, double velocity, double density,
+            IRheologyModel rheology, out AnnularCorrection applied)
+        {
+            // An annulus needs an inner wall; a piece without string is a pipe of the hole diameter
+            bool annulus = segment.CrossSection == FlowGeometry.Annulus && segment.InnerDiameter > 0.0;
+            double inner = annulus ? segment.InnerDiameter : 0.0;
+            // The correction acts on an annulus with an off-centre or rotating string
+            bool corrected = annulus && (segment.Eccentricity > 0.0 || segment.AngularVelocity != 0.0) && correction is not NoAnnularCorrection;
+            // Wall shear stresses with the string surface moving at its axial velocity and the hole at rest
+            WallShearStresses stresses = friction.Evaluate(new WallFrictionContext
+            {
+                Geometry = annulus ? FlowGeometry.Annulus : FlowGeometry.Pipe,
+                BulkVelocity = velocity,
+                OuterWallVelocity = 0.0,
+                InnerWallVelocity = annulus ? segment.InnerWallVelocity : 0.0,
+                Density = density,
+                OuterDiameter = segment.OuterDiameter,
+                InnerDiameter = inner,
+                Roughness = segment.Roughness,
+                Rheology = rheology,
+                FlowParametersRequested = corrected
+            });
+            // Shear force on the two wetted perimeters per unit flow area, plus the distributed minor losses
+            double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
+            double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
+            applied = AnnularCorrection.Neutral;
+            if (corrected)
+            {
+                // C_rot·C_ecc on both wall stresses, from the flow parameters the friction law computed them with. The
+                // stresses keep their concentric split between the two walls
+                applied = correction.Evaluate(new AnnularFlowContext
+                {
+                    Eccentricity = segment.Eccentricity,
+                    AngularVelocity = segment.AngularVelocity,
+                    InnerDiameter = inner,
+                    OuterDiameter = segment.OuterDiameter,
+                    Density = density,
+                    ReynoldsNumber = stresses.ReynoldsNumber,
+                    FlowBehaviourIndex = stresses.FlowBehaviourIndex,
+                    TurbulenceWeight = stresses.TurbulenceWeight,
+                    ApparentViscosity = stresses.ApparentViscosity
+                });
+                wall *= applied.Factor;
+            }
+            return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
+        }
+    }
+
+    /// <summary>
+    /// A piece of a grid interval with its own cross-section (stage 6, note D2 section 2.9): a length of the
+    /// wellbore where neither the hole diameter nor the string component changes. An interval of the wellbore
+    /// grid is the series of its pieces; its friction is the length-weighted mean of their pressure gradients.
+    /// </summary>
+    public struct FrictionSegment
+    {
+        /// <summary>Length of the piece [m].</summary>
+        public double Length;
+
+        /// <summary>Annulus around the string, or pipe of the hole diameter where there is no string.</summary>
+        public FlowGeometry CrossSection;
+
+        /// <summary>Casing or hole inner diameter [m].</summary>
+        public double OuterDiameter;
+
+        /// <summary>String outer diameter seen by the flow, the minimum gap applied; zero for a pipe [m].</summary>
+        public double InnerDiameter;
+
+        /// <summary>Wall roughness [m].</summary>
+        public double Roughness;
+
+        /// <summary>Distributed minor losses of the tool joints, K_d [1/m].</summary>
+        public double LossCoefficient;
+
+        /// <summary>Axial velocity of the string surface, positive towards +s of the branch [m/s].</summary>
+        public double InnerWallVelocity;
+
+        /// <summary>
+        /// Eccentricity of the string, r/((D_o − D_i)/2) with r the offset of its axis from the hole axis, in [0, 1]
+        /// (stage 7); 0 for a centred string or a pipe piece.
+        /// </summary>
+        public double Eccentricity;
+
+        /// <summary>Angular velocity of the string surface [rad/s] (stage 7); 0 for a pipe piece.</summary>
+        public double AngularVelocity;
+
+        /// <summary>Flow area of the cross-section, π(D_o² − D_i²)/4 [m²].</summary>
+        public double FlowArea;
     }
 }

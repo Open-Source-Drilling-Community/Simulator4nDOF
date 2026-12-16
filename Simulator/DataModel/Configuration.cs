@@ -86,9 +86,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public BitRockModelEnum BitRockModelEnum { get; set; } = BitRockModelEnum.Detournay;
         public SolverType SolverType { get; set; }
 
-        // Transient hydraulic model (Simulator/Hydraulics): Off, or Uncoupled with the geometry of the initial
-        // configuration and no exchange with the mechanics. OneWay and TwoWay come with later stages.
+        // Transient hydraulic model (Simulator/Hydraulics): Off; Uncoupled with the geometry of the initial
+        // configuration and no exchange with the mechanics; OneWay, where the hydraulics follows the motion of the
+        // string (stage 6 of the integration plan). TwoWay comes with later stages.
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
+        // A float valve (check valve) above the bit nozzles, which stops mud from flowing back into the string,
+        // for example while the string is run in. Not in the service API yet.
+        public bool HydraulicBitFloatValve = false;
         // The grid spacing follows from the CFL condition at the outer time step, Δs = (c + margin)·Δt/Cr; a
         // positive length below that spacing makes the grid finer, and the hydraulics then take sub-steps.
         public double HydraulicGridLength = 0;                       // [m] largest grid spacing (0 - derived from the time step)
@@ -101,6 +105,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // Quemada and RobertsonStiff are rejected when the hydraulic model is built (not fitted yet).
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
+        // of the string, so they act in mode OneWay only; the factory selects no correction in the other modes.
+        public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model
         // starts in steady circulation at this rate and back pressure. Later set points reach it through
         // Solver.OuterStep.

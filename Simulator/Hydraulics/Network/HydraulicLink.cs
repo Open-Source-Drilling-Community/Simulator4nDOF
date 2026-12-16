@@ -53,7 +53,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public HydraulicNode Node2 { get; }
 
         /// <summary>Δz = z₂ − z₁ [m].</summary>
-        public double VerticalDepthChange { get; }
+        public double VerticalDepthChange { get; internal set; }
 
         /// <summary>Mass rate from node 1 to node 2 at the current level [kg/s].</summary>
         public double MassRate { get; private set; }

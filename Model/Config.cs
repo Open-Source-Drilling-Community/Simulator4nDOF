@@ -26,7 +26,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         public double MinimumElementLength { get; set; } = 1.0;         // [m] shorter components (e.g. the bit) are merged with their neighbour into a lateral element with equivalent properties (0 - no merging)
 
         // Transient hydraulic model. Off keeps the static flow model only; Uncoupled runs the hydraulics next to
-        // the mechanics without exchange (OneWay and TwoWay come with later stages and are rejected for now).
+        // the mechanics without exchange; in OneWay the hydraulics follows the motion of the string (TwoWay comes
+        // with a later stage and is rejected for now).
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
         // A positive length refines the grid below the spacing that the CFL condition gives at the outer time
         // step; the hydraulics then take several sub-steps per outer step (finer profiles, more computation).
@@ -40,5 +41,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         // RobertsonStiff are not fitted yet, and a simulation that selects one fails when it starts.
         public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity { get; set; } = 0.02;               // [Pa.s] viscosity of the Newtonian model
+        // Eccentricity and rotation factors on the annular friction, from the position and rotation of the string
+        // in coupling mode OneWay (ignored in the other modes). Inputs outside the fitted ranges are logged.
+        public HydraulicAnnularCorrection HydraulicAnnularCorrection { get; set; } = HydraulicAnnularCorrection.None;
     }
 }

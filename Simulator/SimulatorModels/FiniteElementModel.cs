@@ -632,7 +632,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 //localBendingStiffness = isFirst ? lateralStiffnessLeft[0] : lateralStiffnessMid[i-1];
                 // Index for reverse loop
                 revIdx = i == parameters.NumberOfElements ? 0 : parameters.NumberOfElements - i - 1;                
-                Tension = tensionIntegral[revIdx] + parameters.Flow.AxialBuoyancyForceChangeOfDiameters[i] - axialForce;
+                Tension = tensionIntegral[revIdx] - axialForce;
                 Tension += (1 - 2 * parameters.Drillstring.PoissonRatio) * 
                             (
                                 outerArea * (parameters.Flow.AnnulusPressure[i] - parameters.Flow.HydrostaticAnnulusPressure[i])
@@ -677,7 +677,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 normalForce = parameters.Trajectory.Curvature[i] * 
                                 (
                                     tension[i] 
-                                    + parameters.Flow.NormalBuoyancyForceChangeOfDiameters[i] 
                                     - parameters.Trajectory.Torsion[i] * torque[i]
                                 ) 
                                 + parameters.Flow.BuoyantWeightPerLength[i] * parameters.Trajectory.nz[i] 
