@@ -175,7 +175,7 @@ $$
 
 ### 2.5 Static fluid, tension and pre-stress
 
-The mechanics uses a static fluid: no flow and no friction loss (`DataModel/ParameterModel/SimulatorFlow.cs`). The pressure, temperature and density profiles are computed once, when the parameters are built. The hydrostatic parts, the buoyant weight and the well-path quantities are updated after every 1 m of bit travel and at every new element.
+The mechanics uses a static fluid: no flow and no friction loss (`DataModel/ParameterModel/SimulatorFlow.cs`). The pressure, temperature and density profiles, their hydrostatic parts, the buoyant weight and the well-path quantities are computed when the parameters are built, then again after every 1 m of bit travel and at every new element, at the reference MDs of the nodes.
 
 **Pressure, temperature and density** in the string and the annulus are integrated by an adaptive Runge–Kutta–Fehlberg method. The march starts at the surface datum (MD 0, TVD 0): the string at the stand-pipe pressure, the annulus at the wellhead pressure and the geothermal temperature. It then goes from node to node along MD. Over each step the TVD changes linearly, with the slope $z'=dz/ds$:
 
@@ -194,20 +194,20 @@ $$
 w=g\,\mathrm{BF}\,\rho_{st}A,\qquad \mathrm{BF}=\frac{A_o\left(1-\rho_a/\rho_{st}\right)-A_{in}\left(1-\rho_{in}/\rho_{st}\right)}{A_o-A_{in}}
 $$
 
-The pressure forces at the diameter changes (tool joints of outer and inner areas $A_{tjo}$, $A_{tji}$) are:
-
-$$
-F^{ax}_{\Delta d,i}=A_{o,i}p^h_{a,i}-A_{tjo,i-1}p^h_{a,i-1}-A_{in,i}p^h_{s,i}+A_{tji,i-1}p^h_{s,i-1},\qquad
-F^n_{\Delta d,i}=A_{tjo,i-1}p^h_{a,i-1}-A_{tji,i-1}p^h_{s,i-1}
-$$
+- $\rho_{st}A\,\mathrm{BF}=\rho_{st}A-\rho_aA_o+\rho_{in}A_{in}$: the weight of the steel, minus that of the annulus fluid it displaces, plus that of the fluid inside (Archimedes). It holds the pressure forces of the fluid at rest on the ends and on every shoulder, so no pressure-area force is added at the changes of diameter.
+- An element above the surface datum stands in air: with the fluid at rest the mud level inside the string is that of the annulus. Its densities are multiplied by the fraction of its length below MD 0.
 
 An explicit method that integrates the pressures over the tool joints and the pipe body is the alternative (`UseBuoyancyFactor = false`).
 
-**Static tension.** It is the integral of the axial gradient $\sigma'_k=w_k\cos\bar\theta_k$ from the bit, plus the pressure forces at the diameter changes and the Poisson effect of the pressures. $\sigma'_k$ is constant over element $k$, so the integral is $\sum_{k\ge i}\sigma'_kL_k$, and zero at the bit:
+**Static tension.** It is the effective tension: the integral of the axial gradient $\sigma'_k=w_k\cos\bar\theta_k$ from the bit, plus the Poisson effect of the pressures above their hydrostatic parts. $\sigma'_k$ is constant over element $k$, so the integral is $\sum_{k\ge i}\sigma'_kL_k$, and zero at the bit:
 
 $$
-T^s_i=\int_{bit}^{s_i}\sigma'\,ds+F^{ax}_{\Delta d,i}+(1-2\nu)\left[A_o\left(p_a-p^h_a\right)-A_{in}\left(p_s-p^h_s\right)\right]_i
+T^s_i=\int_{bit}^{s_i}\sigma'\,ds+(1-2\nu)\left[A_o\left(p_a-p^h_a\right)-A_{in}\left(p_s-p^h_s\right)\right]_i
 $$
+
+- The true axial force in the steel is $T^s-p_aA_o+p_{in}A_{in}$; it differs from the effective tension where the pressure is not zero, and jumps at the shoulders. The effective tension is continuous, and it is the tension of the lateral equilibrium with the buoyant weight (Lubinski).
+- At the surface datum the two are equal, so $T^s$ at the top is the static hookload.
+- `SimulatorTest/StaticForceBalanceTests.cs` checks $T^s$ at every node against a balance of the true forces on the raw parts (steel weight, pressure on the bit end and on every shoulder), in vertical and deviated wells, with and without tool joints and BHA steps.
 
 **Tension and torque at the lateral nodes.** The elastic tension $k_e(z_{e+1}-z_e)$ and torque $g_e(\varphi_e-\varphi_{e+1})$ of the axial–torsional elements are averaged at their nodes and interpolated to the lateral nodes:
 
@@ -231,16 +231,18 @@ $$
 **Pre-stress loads.** These are the static equilibrium loads of a string following a curved path, with the torque $M$:
 
 $$
-q^n_i=\kappa_i\left(T_i+F^n_{\Delta d,i}-\tau_iM_i\right)+w_in_{z,i}-(EI)_i\kappa''_i+(EI)_i\kappa_i\tau_i^2
+q^n_i=\kappa_i\left(T_i-\tau_iM_i\right)-(EI)_i\kappa''_i+(EI)_i\kappa_i\tau_i^2
 $$
 
 $$
-q^b_i=w_ib_{z,i}+\kappa_iM'_i+\kappa'_iM_i-2(EI)_i\kappa'_i\tau_i-(EI)_i\kappa_i\tau'_i
+q^b_i=\kappa_iM'_i+\kappa'_iM_i-2(EI)_i\kappa'_i\tau_i-(EI)_i\kappa_i\tau'_i
 $$
 
 $$
-F^n_i=\tfrac12\left(q^n_{i-1}+q^n_i\right)L_{i-1},\qquad F^b_i=\tfrac12\left(q^b_{i-1}+q^b_i\right)L_{i-1},\qquad F^n_0=F^b_0=0
+F^n_i=\tfrac12\left(q^n_{i-1}+q^n_i+w_{i-1}\left(n_{z,i-1}+n_{z,i}\right)\right)L_{i-1},\qquad F^b_i=\tfrac12\left(q^b_{i-1}+q^b_i+w_{i-1}\left(b_{z,i-1}+b_{z,i}\right)\right)L_{i-1},\qquad F^n_0=F^b_0=0
 $$
+
+The buoyant weight $w_{i-1}$ is that of element $i-1$, constant over it.
 
 ### 2.6 Wall contact and friction
 
@@ -391,15 +393,21 @@ The equations above are those of the code. Reading the code showed the following
 - **Contact force.** The constant $Rl\sigma$ pushed a bit that was not pressed off bottom; it is now a reaction while the bit does not move in (formula above).
 - **On bottom.** The bit had to be strictly deeper than the deepest point reached, so any axial vibration took it off bottom; there is now a 1 mm tolerance.
 
+**Corrected** (stage S of the hydraulic plan, on branch `hydraulics-stage-6-7`; `SimulatorTest/StaticForceBalanceTests.cs`).
+
+10. **Pressure forces at the diameter changes.** The static tension added a local pressure-area force at every node, $F^{ax}_{\Delta d,i}=A_{o,i}p^h_{a,i}-A_{tjo,i-1}p^h_{a,i-1}-A_{in,i}p^h_{s,i}+A_{tji,i-1}p^h_{s,i-1}$, and the normal pre-stress a shoulder force $F^n_{\Delta d,i}$. The buoyant weight already holds these pressures, so they were counted twice. In the test well the lower drill pipe was at about $-0.45$ MN off bottom, and the node above the bit at $+0.7$ MN. Both forces are removed; the explicit method (`UseBuoyancyFactor = false`) already set them to zero.
+11. **Frozen pressure profile.** $p_s$ and $p_a$ were computed once, at construction, while $p^h$ followed the nodes. They are now integrated again with the hydrostatic parts, so $p-p^h$ stays the surface pressure after a new element.
+- **Weight of the bottom element in the pre-stress.** $q^n_i$ and $q^b_i$ took $w_i$, the weight of the element below node $i$, which is zero at the bit node: the bottom element carried half its weight, and each segment mixed the weights of two elements. Each segment now takes the weight of its own element.
+- **String above the datum.** The elements above MD 0 were buoyed with the surface density, as if submerged (3.7 kN for 65 m of drill pipe). They are now in air.
+
 **Not changed.**
 
 8. **Static friction.** The configured $\mu_s$ is replaced by $\mu_k+\Delta\mu$ every outer step, so $\mu_s=\mu_k$ unless the set point gives a difference.
 9. **Lateral ends.** They are free; the comments in the code say pinned.
-10. **Pressure forces at the diameter changes.**
-    - $F^{ax}_{\Delta d,i}$ is a local force at node $i$, not accumulated from the bit. It is not zero along uniform drill pipe, because the length-averaged body area $A_o$ differs from the tool-joint area $A_{tjo}$.
-    - In the test well it reaches about $-0.6$ MN at 3700 m MD, comparable to the buoyed weight of the string. So the static tension of the lower drill pipe is negative.
-11. **Frozen pressure profile.** $p_s$ and $p_a$ are computed once, at construction. $p^h$ follows the nodes as the string moves and new elements are added, so $p-p^h$ drifts from the surface pressure by $\rho g$ times the vertical travel since the start.
 12. **Stick condition.** Setting TOB to the elastic torque cancels only the elastic coupling. The stiffness-proportional damping $b_\varphi g_{N_a-2}(\omega_{N_a-2}-\omega_{N_a-1})$ still couples the held bit to the node above, so the bit does not stay at rest while the string above it turns.
+13. **Sensor and sleeve positions.** `IndexSensor` is the node whose MD from the surface is closest to `SensorDistanceFromBit`, a distance from the bit; `SleeveIndexPosition` is built the same way. `Output.SensorTension` reads `State.Tension[IndexSensor]`, while node $i$ is at `Tension[i+1]`. In the test well the "63 m from the bit" sensor is near the top and reads the hookload.
+14. **Poisson term at the surface.** $p-p^h$ is the absolute surface pressure, so a column open to the atmosphere adds $(1-2\nu)(A_o-A_{in})\cdot1$ bar to $T^s$: 1.4 kN across the 8½-in. bit and stabiliser. A gauge pressure would make it zero.
+15. **Explicit buoyancy method.** With `UseBuoyancyFactor = false`, the tool joints are added over `ToolJointLength` per element on top of the length-averaged areas, which already hold them when the parts list the tool joints.
 
 ## 3. Hydraulic model
 
@@ -817,6 +825,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `DiscretizationTests` | Axial nodes coincide with lateral nodes; a linear field is reproduced at the lateral nodes; consistent loads preserve force and moment; short axial elements are merged up to the minimum length, keeping mass, inertia and stiffness; an added element keeps the node positions and is the next one above the string |
 | `BitRockTests` | The weight on bit decelerates the bit, linearly; the Detournay cutting weight and torque follow $\epsilon$; the contact weight is a reaction below $Rl\sigma$; the depth of cut reaches $2\pi V/(N\omega)$; the 1 mm on-bottom tolerance; a string lowered on bottom drills, with WOB above $Rl\sigma$ |
 | `ShortComponentMergingTests` | No lateral element is shorter than the minimum; the merged bit and stabiliser keep mass, inertia, series stiffnesses and volumes, and take the bit diameter for the contact; the suggested time step falls below the inner step with the 0.35 m bit and above it once merged; the merged string stays healthy for 3 s |
+| `StaticForceBalanceTests` | The static tension at every node against an independent balance of the true forces on the raw parts (steel weight, pressure on the bit end and on every shoulder), in vertical and deviated wells, with and without tool joints and BHA steps, also after a new element; the pressures follow the nodes after a new element |
 | `SimulatorFlowTests` | The static profiles with given PVT parameters, and with brine and base-oil mixing, are unchanged |
 | `SimulatorTrajectoryTests` | Survey and trajectory inputs with the same stations agree; stations are sorted and a tie-in point is prepended; TVD and inclination at the nodes and at any MD |
 | `SimulatorWellboreTests` | The hole diameter at any MD, and at the nodes in agreement with the clearance |

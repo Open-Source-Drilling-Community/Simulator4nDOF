@@ -97,9 +97,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
         }
 
         /// <remarks>
-        /// Checked at the top and at the bit only: in between, the static tension also holds the local
-        /// pressure-area force <see cref="SimulatorFlow.AxialBuoyancyForceChangeOfDiameters"/>, which is not zero
-        /// along uniform drill pipe (body and tool-joint areas differ) and is a separate question of the model.
+        /// Checked at the top and at the bit only. <see cref="StaticForceBalanceTests"/> checks every node against
+        /// an independent force balance.
         /// </remarks>
         [Test]
         public void StaticTensionOfAHangingStringIsItsAxialBuoyedWeight()

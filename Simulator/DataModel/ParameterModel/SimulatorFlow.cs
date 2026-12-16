@@ -36,20 +36,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Buoyant weight of the drill string per unit length at each node [N/m].</summary>
         public Vector<double> BuoyantWeightPerLength;
 
-        /// <summary>Axial tension gradient (dσ/dx) along the drill string at each node [N/m].</summary>
+        /// <summary>
+        /// Axial gradient of the effective tension (dσ/dx = w·cos θ) of each element [N/m]. The buoyant weight
+        /// already holds the pressure forces of a fluid at rest, at the ends and at every change of diameter, so
+        /// the static tension built from it is the effective tension and takes no separate pressure-area force.
+        /// </summary>
         public Vector<double> dSigmaDx;
-
-        /// <summary>
-        /// Axial component of the buoyancy force arising from cross-sectional area changes
-        /// (e.g., at tool joints) at each lumped-cell node [N].
-        /// </summary>
-        public Vector<double> AxialBuoyancyForceChangeOfDiameters;
-
-        /// <summary>
-        /// Normal (lateral) component of the buoyancy force arising from cross-sectional area changes
-        /// at each lumped-cell node [N].
-        /// </summary>
-        public Vector<double> NormalBuoyancyForceChangeOfDiameters;
 
         /// <summary>Fluid mass density in the annulus at each lumped-cell node [kg/m³].</summary>
         public Vector<double> AnnulusDensity;
@@ -108,6 +100,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>TVD change per metre of MD [-] over the current step of the pressure march.</summary>
         private double verticalSlope;
 
+        /// <summary>Reference temperature of the fluid data sheet [K]: the string and annulus temperature at the datum without geothermal data.</summary>
+        private readonly double? referenceTemperature;
+
         /// <summary>Fluid densities at the surface datum [kg/m³], where the pressure march starts.</summary>
         private double surfaceAnnulusDensity;
         private double surfaceStringDensity;
@@ -155,6 +150,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             useBuoyancyFactor = configuration.UseBuoyancyFactor;
             pumpPressure = configuration.PumpPressure;
             geothermalProperties = configuration.GeothermalProperties;
+            referenceTemperature = drillingFluidDescription.ReferenceTemperature.GaussianValue.Mean;
 
             // Default temperature gradient [K/m] used when no geothermal data is available
             currentTemparetureGratient = 0.03;
@@ -188,9 +184,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             XVectorAnnulusVariables = Vector<double>.Build.Dense(3);
             XVectorStringVariables  = Vector<double>.Build.Dense(3);
 
-            BuoyantWeightPerLength                = Vector<double>.Build.Dense(numberOfElements + 1);
-            AxialBuoyancyForceChangeOfDiameters   = Vector<double>.Build.Dense(numberOfElements + 1);
-            NormalBuoyancyForceChangeOfDiameters  = Vector<double>.Build.Dense(numberOfElements + 1);
+            BuoyantWeightPerLength = Vector<double>.Build.Dense(numberOfElements + 1);
             dSigmaDx = Vector<double>.Build.Dense(numberOfElements + 1);
 
             // --- Resolve PVT coefficients ---
@@ -212,16 +206,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             }
             pvt = new PolynomialPvt(pvtCoefficients ?? throw new ArgumentException("Required fluid PVT parameters or density/temperature values are null."));
 
-            // --- Integrate pressure/density/temperature profiles along the well ---
-            IntegratePressureProfile(
-                FluidDensity,
-                drillingFluidDescription.ReferenceTemperature.GaussianValue.Mean,
-                wellheadPressure,
-                pumpPressure,
-                drillString.RelativeNodeDepth,
-                trajectory.InterpolatedVerticalDepthAtNode);
-
-            // --- Compute initial buoyancy distribution ---
+            // --- Pressure, density and temperature profiles, and the initial buoyancy distribution ---
             UpdateBuoyancy(trajectory, drillString, useBuoyancyFactor);
         }
 
@@ -484,20 +469,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         // -------------------------------------------------------------------------
 
         /// <summary>
-        /// Recomputes the buoyancy-related quantities for all lumped-cell nodes:
-        /// hydrostatic pressures, buoyant weight per length (<see cref="BuoyantWeightPerLength"/>),
-        /// axial tension gradient (<see cref="dSigmaDx"/>), and buoyancy forces due to
-        /// cross-sectional area changes (<see cref="AxialBuoyancyForceChangeOfDiameters"/>,
-        /// <see cref="NormalBuoyancyForceChangeOfDiameters"/>).
-        /// </summary>
-        /// <param name="lumpedCell">Lumped-cell discretisation data.</param>
-        /// <param name="trajectory">Well trajectory (inclination angles, vertical depths).</param>
-        /// <param name="drillString">Drill-string geometry and density properties.</param>
-        /// <param name="useBuoyancyFactor">
-        /// When <c>true</c>, uses the buoyancy-factor method; otherwise uses the explicit
-        /// fluid-volume method that accounts for tool-joint geometry.
-        /// </param>
-        /// <summary>
         /// Prepends <paramref name="count"/> nodes at the top of the string, repeating the values of the
         /// current top node. Hydrostatic and buoyancy terms are recomputed by <see cref="UpdateBuoyancy"/>.
         /// </summary>
@@ -513,10 +484,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             HydrostaticAnnulusPressure = ExtendVectorStart(HydrostaticAnnulusPressure[0], HydrostaticAnnulusPressure, count);
             BuoyantWeightPerLength = ExtendVectorStart(BuoyantWeightPerLength[0], BuoyantWeightPerLength, count);
             dSigmaDx = ExtendVectorStart(dSigmaDx[0], dSigmaDx, count);
-            AxialBuoyancyForceChangeOfDiameters  = ExtendVectorStart(AxialBuoyancyForceChangeOfDiameters[0], AxialBuoyancyForceChangeOfDiameters, count);
-            NormalBuoyancyForceChangeOfDiameters = ExtendVectorStart(NormalBuoyancyForceChangeOfDiameters[0], NormalBuoyancyForceChangeOfDiameters, count);
         }
 
+        /// <summary>
+        /// Recomputes the static fluid quantities at the current node positions: the pressure, density and
+        /// temperature profiles, their hydrostatic parts, the buoyant weight per length
+        /// (<see cref="BuoyantWeightPerLength"/>) and the axial gradient of the effective tension
+        /// (<see cref="dSigmaDx"/>).
+        /// <para>
+        /// The pressures are integrated again at every call, so that they follow the nodes as their hydrostatic
+        /// parts do: after a new element shifts the reference depths, a pressure minus its hydrostatic part is
+        /// still the surface pressure.
+        /// </para>
+        /// </summary>
+        /// <param name="trajectory">Well trajectory (inclination angles, vertical depths) at the current nodes.</param>
+        /// <param name="drillString">Drill-string geometry and density properties.</param>
+        /// <param name="useBuoyancyFactor">
+        /// When <c>true</c>, uses the buoyancy-factor method; otherwise uses the explicit
+        /// fluid-volume method that accounts for tool-joint geometry.
+        /// </param>
         public void UpdateBuoyancy(in SimulatorTrajectory trajectory, in SimulatorDrillString drillString, bool useBuoyancyFactor)
         {
             double tempStringPressure  = 0;
@@ -528,6 +514,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             double interpolatedTheta;
 
             int numberOfElements = drillString.ElementLength.Count;
+
+            // --- Pass 0: pressure, density and temperature at the current node depths ---
+            IntegratePressureProfile(
+                FluidDensity,
+                referenceTemperature,
+                wellheadPressure,
+                pumpPressure,
+                drillString.RelativeNodeDepth,
+                trajectory.InterpolatedVerticalDepthAtNode);
             // --- Pass 1: integrate hydrostatic pressures using the trapezoidal rule on TVD ---
             //  The integral starts at the surface datum (TVD 0) as the pressure march does, so that the pressures
             // minus their hydrostatic parts are the surface pressures. Nodes at or above the datum have no column
@@ -550,7 +545,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 previousAnnulusDensity = AnnulusDensity[i];
             }
 
-            // --- Pass 2: compute buoyant weight and area-change buoyancy forces ---
+            // --- Pass 2: buoyant weight and effective-tension gradient of each element ---
             for (int i = 0; i < numberOfElements; i++)
             {
                 //  For the first node, replicate the properties of the first element, otherwise, use the average to estimate the node properties.
@@ -562,13 +557,26 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                 //related variable
                 interpolatedTheta = 0.5 * (trajectory.InterpolatedThetaAtNode[i] + trajectory.InterpolatedThetaAtNode[i + 1]);
 
+                // Fraction of the element below the surface datum (MD 0). Above it the string stands in air: with the
+                // fluid at rest, the mud level inside the string is that of the annulus, so the part above the datum
+                // is not buoyed and carries no mud
+                double elementTop = drillString.RelativeNodeDepth[i], elementBottom = drillString.RelativeNodeDepth[i + 1];
+                double submergedFraction = elementBottom <= 0.0 ? 0.0
+                                         : elementTop >= 0.0 ? 1.0
+                                         : elementBottom / (elementBottom - elementTop);
+                double annulusDensity = submergedFraction * AnnulusDensity[i];
+                double stringDensity  = submergedFraction * StringDensity[i];
+
                 if (useBuoyancyFactor)
                 {
                     // --- Buoyancy-factor method ---
                     // The buoyancy factor accounts for differential annulus/string pressures
-                    // acting on the pipe cross-section, normalised to the pipe area.
-                    buoyancyFactor = (drillString.ElementOuterArea[i] * (1 - AnnulusDensity[i] / drillString.SteelDensity) -
-                                      drillString.ElementInnerArea[i] * (1 - StringDensity[i]  / drillString.SteelDensity)) /
+                    // acting on the pipe cross-section, normalised to the pipe area. ρ_s·A·BF = ρ_s·A − ρ_a·A_o + ρ_i·A_i:
+                    // the weight of the steel minus that of the annulus fluid it displaces, plus that of the fluid inside
+                    // (Archimedes). It holds the pressure forces at the ends and at the changes of diameter, so these are
+                    // not added again to the static tension.
+                    buoyancyFactor = (drillString.ElementOuterArea[i] * (1 - annulusDensity / drillString.SteelDensity) -
+                                      drillString.ElementInnerArea[i] * (1 - stringDensity  / drillString.SteelDensity)) /
                                      (drillString.ElementOuterArea[i] - drillString.ElementInnerArea[i]);
 
                     BuoyantWeightPerLength[i] = Constants.GravitationalAcceleration
@@ -576,26 +584,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                                                 * drillString.SteelDensity
                                                 * drillString.ElementArea[i]
                                                 * drillString.ElementWeightCorrectionFactor[i];
-
-                    // Hydrostatic pressures at the current and previous nodes
-                    double hydrostaticAnnularCurrent = HydrostaticAnnulusPressure[i];
-                    double hydrostaticStringCurrent  = HydrostaticStringPressure[i];
-                    double hydrostaticAnnularPrev    = i == 0 ? 0 : HydrostaticAnnulusPressure[i - 1];
-                    double hydrostaticStringPrev     = i == 0 ? 0 : HydrostaticStringPressure[i - 1];
-
-                    // Tool-joint areas at the previous node (out-of-phase with the current element)
-                    double AtjoPrev = i == 0 ? 0 : drillString.ElementToolJointOuterArea[i - 1];
-                    double AtjiPrev = i == 0 ? 0 : drillString.ElementToolJointInnerArea[i - 1];
-
-                    // Axial buoyancy force from area change:
-                    // ΔF_axial = A_o·P_ann - A_o_prev·P_ann_prev - A_i·P_str + A_i_prev·P_str_prev
-                    AxialBuoyancyForceChangeOfDiameters[i] = drillString.ElementOuterArea[i]          * hydrostaticAnnularCurrent
-                                                           - AtjoPrev                  * hydrostaticAnnularPrev
-                                                           - drillString.ElementInnerArea[i]           * hydrostaticStringCurrent
-                                                           + AtjiPrev                  * hydrostaticStringPrev;
-
-                    // Normal (lateral) buoyancy force from area change at the tool-joint shoulder
-                    NormalBuoyancyForceChangeOfDiameters[i] = AtjoPrev * hydrostaticAnnularPrev - AtjiPrev * hydrostaticStringPrev;
                 }
                 else
                 {
@@ -605,18 +593,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
                     MassPerLength = drillString.SteelDensity * drillString.ElementArea[i] * drillString.ElementWeightCorrectionFactor[i];
 
                     BuoyantWeightPerLength[i] = (MassPerLength +
-                        (  toolJointElementInnerArea * drillString.ToolJointLength                                    * StringDensity[i]
-                         + drillString.ElementInnerArea[i]           * (drillString.ElementLength[i] - drillString.ToolJointLength) * StringDensity[i]
-                         - toolJointElementOuterArea  * drillString.ToolJointLength                                    * AnnulusDensity[i]
-                         - drillString.ElementOuterArea[i]            * (drillString.ElementLength[i] - drillString.ToolJointLength) * AnnulusDensity[i])
+                        (  toolJointElementInnerArea * drillString.ToolJointLength                                    * stringDensity
+                         + drillString.ElementInnerArea[i]           * (drillString.ElementLength[i] - drillString.ToolJointLength) * stringDensity
+                         - toolJointElementOuterArea  * drillString.ToolJointLength                                    * annulusDensity
+                         - drillString.ElementOuterArea[i]            * (drillString.ElementLength[i] - drillString.ToolJointLength) * annulusDensity)
                         / drillString.ElementLength[i]) * Constants.GravitationalAcceleration;
-
-                    // No area-change buoyancy forces in this method
-                    AxialBuoyancyForceChangeOfDiameters[i]  = 0;
-                    NormalBuoyancyForceChangeOfDiameters[i] = 0;
                 }
 
-                // Axial tension gradient: dσ/dx = w_b · cos(θ), from the buoyant weight of this element just computed
+                // Effective-tension gradient: dσ/dx = w_b · cos(θ), from the buoyant weight of this element just computed
                 dSigmaDx[i] = BuoyantWeightPerLength[i] * Math.Cos(interpolatedTheta);
             }
         }
