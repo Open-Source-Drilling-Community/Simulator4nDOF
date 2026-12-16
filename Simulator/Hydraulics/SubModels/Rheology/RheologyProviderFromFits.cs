@@ -54,10 +54,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology
 
         /// <summary>
         /// Fits the flow curves of a fluid description, one per measured pressure and temperature, with the
-        /// least-squares fits of the package (Newtonian-free level A fits: Bingham, power law, Herschel–Bulkley). The
+        /// least-squares fits of the package: Bingham, power law, Herschel–Bulkley, Quemada or Robertson–Stiff. The
         /// rheometer's iso-Newtonian shear rates and stresses are used, as the DrillingFluid microservice does.
+        /// A Quemada fit needs four shear rates, and a Herschel–Bulkley or Robertson–Stiff fit three.
         /// </summary>
-        /// <exception cref="NotImplementedException">Quemada or Robertson–Stiff: their fits are level B, after release 1.0.</exception>
         /// <exception cref="InvalidOperationException">The description has no usable flow curve, or a fit fails.</exception>
         public static RheologyProviderFromFits FromFlowCurve(FlowCurve? flowCurve, HydraulicRheologyModel model)
         {
@@ -66,8 +66,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology
                 HydraulicRheologyModel.Bingham => (x, y) => RheogramFitting.FitBingham(x, y),
                 HydraulicRheologyModel.PowerLaw => (x, y) => RheogramFitting.FitPowerLaw(x, y),
                 HydraulicRheologyModel.HerschelBulkley => (x, y) => RheogramFitting.FitHerschelBulkley(x, y),
-                HydraulicRheologyModel.Quemada or HydraulicRheologyModel.RobertsonStiff => throw new NotImplementedException(
-                    $"Fitting a {model} law to the flow curves is planned after release 1.0 of OSDC.DotnetLibraries.Drilling.Rheology (level B fits). Select Bingham, PowerLaw or HerschelBulkley, or supply {model} fits."),
+                HydraulicRheologyModel.Quemada => (x, y) => RheogramFitting.FitQuemada(x, y),
+                HydraulicRheologyModel.RobertsonStiff => (x, y) => RheogramFitting.FitRobertsonStiff(x, y),
                 _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Only non-Newtonian models are fitted.")
             };
             List<FlowCurveTable> tables = flowCurve?.TableValues?.Where(table => table != null).ToList() ?? new List<FlowCurveTable>();

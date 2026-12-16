@@ -295,6 +295,53 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             });
         }
 
+        [TestCase(HydraulicRheologyModel.RobertsonStiff)]
+        [TestCase(HydraulicRheologyModel.Quemada)]
+        public void TheFittedLawsOfOneMudGiveTheSameCirculationAndSurge(HydraulicRheologyModel law)
+        {
+            // The whole well with the laws fitted to the flow curves of a Herschel–Bulkley mud: circulating at 40 kg/s, then
+            // running in at 0.5 m/s. The pressures are those of the Herschel–Bulkley fit within the misfit of the laws
+            HydraulicSubModels newtonian = HydraulicFixtures.SubModels(0.02);
+            const double step = 0.02;
+            (double Circulation, double Surge) Run(HydraulicRheologyModel fitted)
+            {
+                var friction = new GeneralizedNewtonianWallFriction();
+                var models = new HydraulicSubModels
+                {
+                    LiquidPvt = newtonian.LiquidPvt,
+                    SoundSpeed = newtonian.SoundSpeed,
+                    Rheology = RheologyProviderFromFits.FromFlowCurve(NonNewtonianFrictionTests.MudFlowCurve(), fitted),
+                    PipeFriction = friction,
+                    AnnulusFriction = friction,
+                    Thermal = newtonian.Thermal
+                };
+                double BottomHolePressure(double massRate, double speed)
+                {
+                    var well = new MovingWell(models, massRate, SmoothStart(speed, 1.0), topOfString: -30.0, checkValve: true, outletPressure: BackPressure, timeStep: step);
+                    double mean = 0.0;
+                    const int steps = 1500, averaged = 500;
+                    for (int k = 0; k < steps; k++)
+                    {
+                        well.Advance(step);
+                        if (k >= steps - averaged)
+                            mean += well.System.BitOutletNode.Pressure / averaged;
+                    }
+                    return mean;
+                }
+                double circulating = BottomHolePressure(40.0, 0.0);
+                return (circulating, BottomHolePressure(40.0, 0.5) - circulating);
+            }
+            var expected = Run(HydraulicRheologyModel.HerschelBulkley);
+            var actual = Run(law);
+            TestContext.Out.WriteLine($"{law}: bottom-hole pressure circulating {actual.Circulation / 1e5:F2} bar, surge {actual.Surge / 1e5:F3} bar; Herschel–Bulkley {expected.Circulation / 1e5:F2} bar, {expected.Surge / 1e5:F3} bar");
+            Assert.Multiple(() =>
+            {
+                Assert.That(expected.Surge, Is.GreaterThan(0.0));
+                Assert.That(actual.Circulation, Is.EqualTo(expected.Circulation).Within(1).Percent);
+                Assert.That(actual.Surge, Is.EqualTo(expected.Surge).Within(10).Percent);
+            });
+        }
+
         [Test]
         public void TrippingCycleReturnsThePit()
         {

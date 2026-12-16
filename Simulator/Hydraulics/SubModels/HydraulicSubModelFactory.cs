@@ -16,7 +16,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
     public static class HydraulicSubModelFactory
     {
         /// <summary>Closure laws for a simulation.</summary>
-        /// <exception cref="NotImplementedException">Quemada or Robertson–Stiff is selected: their fits are not available yet.</exception>
         /// <exception cref="InvalidOperationException">A non-Newtonian rheology is selected and the fluid description has no usable flow curve.</exception>
         public static HydraulicSubModels Create(Configuration configuration)
         {
@@ -32,9 +31,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 HydraulicRheologyModel.Newtonian => (
                     (IRheologyProvider)new ConstantRheologyProvider(new NewtonianRheology(configuration.HydraulicViscosity)),
                     (IWallFrictionModel)new NewtonianWallFriction()),
-                // Bingham, power law and Herschel–Bulkley: one least-squares fit per rheometer flow curve of the fluid
-                // description, the friction interpolated between the fits at the local (p, T). Quemada and
-                // Robertson–Stiff need level B fits (after release 1.0 of the rheology package) and are rejected there
+                // Every other law: one least-squares fit per rheometer flow curve of the fluid description, the friction
+                // interpolated between the fits at the local (p, T)
                 _ => (
                     (IRheologyProvider)RheologyProviderFromFits.FromFlowCurve(configuration.DrillingFluidDescription?.FlowCurve, configuration.HydraulicRheologyModel),
                     (IWallFrictionModel)new GeneralizedNewtonianWallFriction())

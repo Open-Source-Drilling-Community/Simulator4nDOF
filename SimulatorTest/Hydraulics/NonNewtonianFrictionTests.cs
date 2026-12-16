@@ -470,10 +470,43 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 Assert.That(provider.Fits[3].Temperature, Is.EqualTo(360.0));
                 Assert.That(RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.Bingham).Fits[0].Rheology, Is.TypeOf<BinghamRheology>());
                 Assert.That(RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.PowerLaw).Fits[0].Rheology, Is.TypeOf<PowerLawRheology>());
-                Assert.Throws<NotImplementedException>(() => RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.Quemada));
-                Assert.Throws<NotImplementedException>(() => RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.RobertsonStiff));
+                Assert.That(RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.Quemada).Fits[0].Rheology, Is.TypeOf<QuemadaRheology>());
+                Assert.That(RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), HydraulicRheologyModel.RobertsonStiff).Fits[0].Rheology, Is.TypeOf<RobertsonStiffRheology>());
                 Assert.Throws<InvalidOperationException>(() => RheologyProviderFromFits.FromFlowCurve(new FlowCurve(), HydraulicRheologyModel.HerschelBulkley));
             });
+        }
+
+        [Test]
+        public void TheFitsOfOneMudGiveTheSameLossesInTheMeasuredRange()
+        {
+            // Robertson–Stiff and Quemada fits of a Herschel–Bulkley mud: the laws differ by a few per cent at the rheometer
+            // speeds, so the losses do too, in laminar and in turbulent flow
+            var model = new GeneralizedNewtonianWallFriction();
+            IRheologyModel Fit(HydraulicRheologyModel law) => RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), law).At(2e7, 330.0);
+            IRheologyModel reference = Fit(HydraulicRheologyModel.HerschelBulkley);
+            Assert.Multiple(() =>
+            {
+                foreach (HydraulicRheologyModel law in new[] { HydraulicRheologyModel.RobertsonStiff, HydraulicRheologyModel.Quemada })
+                {
+                    IRheologyModel fitted = Fit(law);
+                    foreach (FlowGeometry geometry in new[] { FlowGeometry.Pipe, FlowGeometry.Annulus })
+                        foreach (double velocity in new[] { -1.0, 0.5, 1.0, 2.0, 4.0 })
+                        {
+                            double expected = Force(model.Evaluate(Context(reference, geometry, velocity)), geometry);
+                            Assert.That(Force(model.Evaluate(Context(fitted, geometry, velocity)), geometry), Is.EqualTo(expected).Within(5).Percent, $"{law}, {geometry}, u = {velocity}");
+                        }
+                }
+            });
+        }
+
+        [Test]
+        public void AFlowCurveWithTooFewShearRatesIsRejected()
+        {
+            FlowCurve flowCurve = MudFlowCurve();
+            foreach (FlowCurveTable table in flowCurve.TableValues)
+                table.RheometerMeasurements = table.RheometerMeasurements.Take(3).ToList();
+            Assert.DoesNotThrow(() => RheologyProviderFromFits.FromFlowCurve(flowCurve, HydraulicRheologyModel.RobertsonStiff));
+            Assert.Throws<InvalidOperationException>(() => RheologyProviderFromFits.FromFlowCurve(flowCurve, HydraulicRheologyModel.Quemada));
         }
 
         [Test]
@@ -507,7 +540,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             Simulator.DataModel.Configuration configuration = HydraulicFixtures.Configuration(HydraulicCouplingMode.Uncoupled);
             Assert.Multiple(() =>
             {
-                foreach (HydraulicRheologyModel model in new[] { HydraulicRheologyModel.Bingham, HydraulicRheologyModel.PowerLaw, HydraulicRheologyModel.HerschelBulkley })
+                foreach (HydraulicRheologyModel model in new[] { HydraulicRheologyModel.Bingham, HydraulicRheologyModel.PowerLaw, HydraulicRheologyModel.HerschelBulkley, HydraulicRheologyModel.Quemada, HydraulicRheologyModel.RobertsonStiff })
                 {
                     configuration.HydraulicRheologyModel = model;
                     // without flow curves there is nothing to fit
@@ -518,12 +551,6 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                     Assert.That(subModels.Rheology, Is.TypeOf<RheologyProviderFromFits>(), $"{model}");
                     Assert.That(subModels.PipeFriction, Is.TypeOf<GeneralizedNewtonianWallFriction>(), $"{model}");
                     Assert.That(subModels.AnnulusFriction, Is.TypeOf<GeneralizedNewtonianWallFriction>(), $"{model}");
-                }
-                // Quemada and Robertson–Stiff need level B fits, after release 1.0 of the package
-                foreach (HydraulicRheologyModel model in new[] { HydraulicRheologyModel.Quemada, HydraulicRheologyModel.RobertsonStiff })
-                {
-                    configuration.HydraulicRheologyModel = model;
-                    Assert.Throws<NotImplementedException>(() => HydraulicSubModelFactory.Create(configuration), $"{model}");
                 }
             });
         }

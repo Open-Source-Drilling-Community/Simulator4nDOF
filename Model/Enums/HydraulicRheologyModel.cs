@@ -5,11 +5,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
     // SubModels/WallFriction/GeneralizedNewtonianWallFriction.cs). The service serialises the values by name.
     /// <summary>
     /// Rheological model of the drilling fluid in the transient hydraulic model. <see cref="Newtonian"/> uses
-    /// <c>Config.HydraulicViscosity</c>. <see cref="Bingham"/>, <see cref="PowerLaw"/> and <see cref="HerschelBulkley"/> are
-    /// fitted by least squares to each rheometer flow curve of <c>DrillingFluidDescription.FlowCurve.TableValues</c>, and
+    /// <c>Config.HydraulicViscosity</c>. The other laws are fitted by least squares to each rheometer flow curve of <c>DrillingFluidDescription.FlowCurve.TableValues</c>, and
     /// the wall friction is interpolated between the fits at the local pressure and temperature; a simulation without
-    /// flow curves is rejected. <see cref="Quemada"/> and <see cref="RobertsonStiff"/> need fits that the package does not
-    /// provide yet and are rejected when a simulation starts.
+    /// flow curves is rejected. <see cref="Quemada"/> needs at least four shear rates per flow curve, and
+    /// <see cref="HerschelBulkley"/> and <see cref="RobertsonStiff"/> three.
     /// </summary>
     public enum HydraulicRheologyModel : int
     {
@@ -21,9 +20,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         PowerLaw = 2,
         /// <summary>Herschel–Bulkley, τ = τ_y + K·γ̇ⁿ, fitted to the flow curves.</summary>
         HerschelBulkley = 3,
-        /// <summary>Quemada, τ = η∞·γ̇·((1 + x)/(χ + x))² with x = (γ̇/γ̇_c)^p (not fitted yet: rejected).</summary>
+        /// <summary>Quemada, τ = η∞·γ̇·((1 + x)/(χ + x))² with x = (γ̇/γ̇_c)^p, fitted to the flow curves.</summary>
         Quemada = 4,
-        /// <summary>Robertson–Stiff, τ = A·(γ̇ + C)ᴮ (not fitted yet: rejected).</summary>
+        /// <summary>Robertson–Stiff, τ = A·(γ̇ + C)ᴮ, fitted to the flow curves.</summary>
         RobertsonStiff = 5
     }
 }
