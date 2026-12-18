@@ -300,7 +300,7 @@ $$
 
 **MSE model** (`BitRockModels/MSE.cs`). The alternative. Its depth-of-cut filter weight `AlphaROP` is never assigned, so as coded it returns zero forces.
 
-**Mud motor.** It is optional (`UseMudMotor`), off by default and never enabled by the service.
+**Mud motor.** It is optional (`UseMudMotor`), off by default and never enabled by the service. In mode `TwoWay` the motor law of the hydraulics replaces its speed–torque curve (section 4).
 
 ### 2.8 Top drive and drawworks
 
@@ -545,7 +545,11 @@ $$
 $$
 
   For $\lvert\dot m\rvert\gg\dot m_\varepsilon$ this is the usual $\dot m=C_dA\sqrt{2\rho\,\Delta p}$.
-- **Float valve** (`CheckValve`). It is optional: `Configuration.HydraulicBitFloatValve`, off by default and not set by the service. It multiplies the nozzle law by $g(\dot m)$. In forward flow $g=1$. In reverse flow $g=1+(K-1)(3t^2-2t^3)$, with $t=\min(-\dot m/\dot m_\varepsilon,1)$ and $K=10^6$.
+- **Float valve** (`CheckValve`). It is optional: `Configuration.HydraulicBitFloatValve`, off by default and not set by the service. It multiplies the nozzle law by $g(\dot m)$. In forward flow $g=1$. In reverse flow $g=1+(K-1)(3t^2-2t^3)$, with $t=\min(-\dot m/\dot m_\varepsilon,1)$ and $K=10^6$. A cracking pressure $p_c$ (`Configuration.HydraulicFloatValveCrackingPressure`, 0 by default) adds $p_c\,h(\dot m/\dot m_\varepsilon)$ to the forward law, with $h$ the smoothstep from 0 to 1: the valve stays nearly shut below $p_c$ and passes the nozzle flow of $\Delta p-p_c$ above it.
+- **Mud motor** (`PositiveDisplacementMotor`, mode `TwoWay` with `UseMudMotor`; derivation note D4). In series above the nozzles, $Q=V\omega_{rel}+Q_L(\Delta p_m)$ with $Q_L=C_0\Delta p_m+Q_r\,\mathrm{sgn}(\Delta p_m)\lvert\Delta p_m/\Delta p_r\rvert^{\alpha}$, and torque $T=\eta V\Delta p_m$ (`MotorCharacteristics`). The law is calibrated on the speed–torque curve of section 2.7 at the nominal flow, $Q_r=V\omega_0$ and $\Delta p_r=T_{max}/(\eta V)$, exact when $C_0=0$; $C_0=f\,Q_r/\Delta p_r$ with $f$ = `Configuration.MudMotorLinearLeakageFraction` (0.05) and $\eta$ = `MudMotorMechanicalEfficiency` (1). During the coupled steps the element takes the law of the mechanics over the step instead (section 4).
+- **Bearing leak** (`ParallelElement`): an orifice of area `Configuration.MudMotorBearingLeakArea` (0 by default) in parallel with the nozzles below the motor.
+- **Surface lines** (`ToolPressureLoss`): $\Delta p=C\,q(Q)$ between the stand-pipe node and the top of the string, with $C$ = `Configuration.HydraulicSurfaceLineConstant` and a storage volume `HydraulicSurfaceLineVolume` (both 0 by default: no lines).
+- **MPD choke** (`Choke`): the orifice law above with $C_d=0.95$ and an area that can change during a run, between the top of the annulus and the outlet; `Configuration.HydraulicChokeArea` (0 by default: no choke).
 - **Tools with pressure-loss constants** (`ToolPressureLoss`). With $q(Q)=Q\sqrt{Q^2+Q_\varepsilon^2}$ and $Q_\varepsilon=10^{-4}$ m³/s, for $Q\ge0$:
 
 $$
@@ -566,6 +570,8 @@ p_{out}=\max\left(p_{wh}+p_{bp},\;p_v\right)
 $$
 
 $p_{wh}$ is the wellhead pressure, or $p_{atm}$; $p_{bp}$ is `SetPoints.SurfaceBackPressure`.
+
+**Back-pressure pump.** With a choke, a mass rate into the top of the annulus, upstream of the choke: `Configuration.HydraulicBackPressurePumpRate` at suction conditions, ramped like the pump; `HydraulicModel.SetBackPressurePumpRate` changes it during a run.
 
 **Bottom of the open hole.** A closed end.
 
@@ -732,12 +738,14 @@ The open hole starts at rest. The convective term is neglected. At $\dot m_0=0$ 
 
 | Output | Definition |
 |---|---|
-| Stand-pipe pressure | pressure at the top of the string interior (no surface lines are modelled) |
+| Stand-pipe pressure | pressure at the pump node: above the surface lines when they are modelled, otherwise at the top of the string interior (`TopOfStringPressure`) |
 | Bottom-hole pressure | pressure at the annulus side of the bit, $p_{N2}$ |
 | ECD at the bit | $(p_{N2}-p_{atm})/(g\,z_{N2})$ |
-| Flow in, flow out | pump and outlet mass rates divided by $\rho_s$: volume rates at suction conditions |
-| Bit pressure drop | $p_{N1}-p_{N2}$ |
-| Pit volume change | (mass returned − mass pumped − mass to fill new stands) / $\rho_s$ |
+| Flow in, flow out | pump and outlet mass rates divided by $\rho_s$: volume rates at suction conditions; the flow out leaves out the back-pressure pump |
+| Bit pressure drop | $p_{N1}-p_{N2}-\Delta p_m$: the nozzles and the float valve, without the motor |
+| Motor pressure drop and flow | $\Delta p_m$ and the mass rate through the motor (mode `TwoWay` with a motor) |
+| Annulus outlet pressure | pressure upstream of the choke; the outlet pressure without one |
+| Pit volume change | (mass returned − mass pumped − mass of the back-pressure pump − mass to fill new stands) / $\rho_s$ |
 | Profiles | pressure, ECD, velocity and density along the string and the annulus |
 
 ### 3.10 Layout of the circulation system, and the moving string
@@ -750,6 +758,8 @@ N1 ── bit nozzles (orifice, optional float valve) ──► N2 (bit, annulus
 N2 ── annulus (s up) ──► N3 (outlet, pressure)
 N2 ── open hole (s down) ──► hole bottom (closed), or a storage volume at N2 when it is short
 ```
+
+Optional components (stage 10 of the hydraulic plan) add nodes and links around this layout: the surface lines put a stand-pipe node (the pump) above N0; the choke puts the outlet pressure on a node beyond N3, which then carries the back-pressure pump; the motor and the bearing leak go into the bit link. The circulation sub, the under-reamer, the riser booster line and the choke and kill lines are not modelled: the drill-string data has no component type for the first two, and the wellbore data has no riser or line geometry.
 
 - **Geometry.** It comes from the drill-string components, the casing and hole sizes and the trajectory, at the initial position of the string.
 - **Conduits and lumped items.** A section at least $2\Delta s_{min}$ long is a conduit with its own grid. A shorter one becomes a lumped element: a tool with pressure-loss constants, or a `ConduitFrictionElement`.
@@ -807,7 +817,7 @@ In modes `Off`, `Uncoupled` and `OneWay` the mechanics takes its pressures and f
 4. In mode `Uncoupled`, the hydraulics advances by $\Delta t_o$.
 5. In mode `TwoWay`, the loads of the hydraulic state at $t$ on the string at $t$ go to the mechanics; they stay fixed over the step.
 6. The mechanics advances by $\Delta t_o$ in its inner steps.
-7. In modes `OneWay` and `TwoWay`, the state of the mechanics at $t+\Delta t_o$ is captured. The hydraulics then advances from the previous capture to this one.
+7. In modes `OneWay` and `TwoWay`, the state of the mechanics at $t+\Delta t_o$ is captured. In mode `TwoWay` with a motor, the motor law of the mechanics over the step goes to the motor element. The hydraulics then advances from the previous capture to this one.
 
 The coupling is explicit, mechanics first. The hydraulics cannot go first: its kinematics interpolates between two captured states of the string and cannot correct a predicted one.
 
@@ -847,6 +857,11 @@ Half of each element's load goes to each of its nodes, then to the axial nodes b
 
 At the start, the string takes its axial equilibrium under the loads of the initial steady circulation (`Configuration.HydraulicInitialEquilibrium`), unless the bit would reach the hole bottom; the hydraulics is then rebuilt around the moved string.
 
+**Mud motor in mode `TwoWay`** (`Hydraulics/Coupling/HydraulicMotorCoupling.cs`, derivation note D4). The stator is the motor housing and turns with the last axial–torsional node, $\omega_{stator}=\omega_{N_a-1}$ (in the other modes the curve of section 2.7 takes the lateral whirl rate there). Over an outer step:
+- **Mechanics.** It takes the flow through the motor from the hydraulic state at $t$, $Q=\dot m/\rho$ at the density of the motor element, extrapolated linearly from the two last states. At every inner step the torque is $T=\eta V Q_L^{-1}(Q-V\omega_{rel})$, and the rotor is implicit in it, $\omega^+=\omega+\delta t\,F/(I+\delta t\,k)$ with $k=\eta V^2/Q_L'$ and $I=I_{rotor}+M_{rotor}\delta^2N_{rotor}^2$.
+- **Hydraulics.** Its motor element then takes the law of the mechanics over the step, linear about its means: $\Delta p_m=\bar{\Delta p}+Z(Q-\bar Q)$, with $\bar{\Delta p}=\bar T/(\eta V)$, $\bar Q$ the mean flow the mechanics took, and $Z=1/\left(Q_L'(\bar{\Delta p})+\eta V^2\Delta t_o/(2I)\right)$ its impedance over the step (the leakage in parallel with the rotor accelerating). Solving the law from the rotor speed in the hydraulics would magnify the flow lag by $1/Q_L'$; imposing $\bar{\Delta p}$ alone is unstable, since it lags the inertia of the rotor.
+- **Start.** With `HydraulicInitialEquilibrium` the rotor starts at the no-load speed of the flow at the bit, and the hydraulics is rebuilt with it.
+
 ## 5. Validation
 
 The unit tests in `SimulatorTest/` check the models against analytical solutions, reference cases and conservation laws.
@@ -877,6 +892,9 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `AnnularCorrectionTests` | The eccentricity and rotation factors and the Taylor number equal the thesis values; the Taylor number uses the viscosity behind $Re'$; the eccentricity factor is within 2 % ($\kappa\le0.7$) and 6 % ($\kappa=0.9$) of the exact laminar Newtonian solution for $e\le0.95$; inputs outside the fitted ranges are reported |
 | `MovingStringTests` | A string at rest keeps its state and circulates like the static layout; running in displaces the closed volume of the string, with or without a float valve; a tripping cycle returns the pit; drilling appends grid points; a new stand lengthens the top; the check valve stops reverse flow; running in raises the bottom-hole pressure with a yield-stress mud and with a thin mud in circulation; the Robertson–Stiff and Quemada fits of a mud give the circulating pressure and surge of its Herschel–Bulkley fit; mode `OneWay` follows a new element added by the mechanics and leaves the mechanics unchanged |
 | `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; unknown coupling modes are rejected |
+| `MudMotorTests` | The leakage law is odd and increasing, and its inverse exact; the calibration reproduces the speed–torque curve at the nominal flow; the motor element at no load, rated load, stall, back-driving, reverse flow and zero flow; the hydraulic power is the mechanical power plus the leakage loss; the torque falls with the rotor speed at the slope the rotor uses; mode `TwoWay` with no flow and off bottom, where the bit turns at $Q/V$; more WOB raises the motor drop and the SPP; a pump start converges with the coupling step, at first order (explicit, slow) |
+| `NetworkComponentTests` | The float valve opens at its cracking pressure, and the bit drop carries it; the surface lines add $CQ^2$ between the stand-pipe and the string; the MPD choke follows its orifice law, also after a change of area, and the BHP carries its back pressure; the bearing leak and the nozzles share the flow by their areas; the mass balance of a network with all components; mode `TwoWay` with the components around the moving string |
+| `LumpedHydraulicElementContract` | The linear resistance, the orifice, the tool losses, conduit friction, the series and parallel elements and the motor, stopped and turning: non-negative inertance and storage, continuity across zero pressure difference, derivatives against finite differences, and passivity and symmetry where they apply. The check valve has none: finite differences do not resolve it near zero flow |
 | `TwoWayCouplingTests` | Mode `TwoWay` at rest stays close to mode `Off`; the loads vanish for the reference state; the effective tension under circulation matches an independent force balance on the raw parts (pressure on every shoulder, exact laminar shear, joint drag, interior weight, jet); the bit moves as the strain law with the Poisson term says; a pump start runs healthy and lowers the hookload; a back pressure pushes the string out of the well by $A_op_{wh}$; the pump pressure stays out of the static profiles; the hookload converges with the coupling step (explicit, slow) |
 
 **Not yet tested.**

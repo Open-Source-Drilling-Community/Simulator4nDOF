@@ -94,6 +94,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // A float valve (check valve) above the bit nozzles, which stops mud from flowing back into the string,
         // for example while the string is run in. Not in the service API yet.
         public bool HydraulicBitFloatValve = false;
+        // Stage 10: the pressure difference that opens the float valve in the normal direction; 0 - a basic check valve.
+        // Not in the service API yet.
+        public double HydraulicFloatValveCrackingPressure = 0;      // [Pa]
+        // Stage 10: surface lines (standpipe, hose, swivel) between the pump and the top of the string, Δp = C·Q² with Q
+        // the flow rate through them; 0 - none, the pump is at the top of the string. Not in the service API yet.
+        public double HydraulicSurfaceLineConstant = 0;              // [Pa.s2/m6]
+        public double HydraulicSurfaceLineVolume = 0;                // [m3] mud volume of the surface lines
+        // Stage 10: an MPD choke of this flow area at the annulus outlet, downstream of which the outlet pressure (wellhead
+        // pressure plus back-pressure set point) holds, and a back-pressure pump into the annulus upstream of it at this
+        // rate; 0 - no choke, the annulus outlet holds the outlet pressure. HydraulicModel.Choke and
+        // SetBackPressurePumpRate change them during a run. Not in the service API yet.
+        public double HydraulicChokeArea = 0;                        // [m2]
+        public double HydraulicBackPressurePumpRate = 0;             // [m3/s] at pump-suction conditions
+        // Stage 9: in mode TwoWay with UseMudMotor, the motor is a hydraulic machine above the bit (note D4), calibrated on
+        // the speed-torque curve of MudMotor at its nominal flow: η takes the friction of the power section out of V·Δp, and
+        // the linear leakage, as a fraction of the nominal flow at the stall pressure drop, keeps the law invertible and
+        // bounds the stiffness ηV²/Q_L' with which the motor holds its speed: the string takes the reaction explicitly, and
+        // 0.01 already makes the motor torque scatter by kilonewton-metres in the test well (0.05 by 75 N·m). Stage 10: the
+        // bearing leak is an orifice from below the power section to the annulus. Not in the service API yet.
+        public double MudMotorMechanicalEfficiency = 1.0;            // [-] in (0, 1]
+        public double MudMotorLinearLeakageFraction = 0.05;          // [-] > 0
+        public double MudMotorBearingLeakArea = 0;                   // [m2] 0 - no bearing leak
         // The grid spacing follows from the CFL condition at the outer time step, Δs = (c + margin)·Δt/Cr; a
         // positive length below that spacing makes the grid finer, and the hydraulics then take sub-steps.
         public double HydraulicGridLength = 0;                       // [m] largest grid spacing (0 - derived from the time step)

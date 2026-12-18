@@ -114,6 +114,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
         /// <summary>Number of lateral nodes.</summary>
         public int NodeCount => ReferenceDepth.Length;
 
+        /// <summary>Speed of the mud-motor rotor relative to its stator [rad/s] (stage 9); 0 without a motor.</summary>
+        public double MotorRelativeSpeed { get; init; }
+
         /// <summary>Captures the state of the mechanics.</summary>
         /// <param name="state">State of the mechanics.</param>
         /// <param name="parameters">Parameters of the mechanics, with the drill-string discretisation.</param>
@@ -147,7 +150,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling
                 x[k] = k < state.XDisplacement.Count ? state.XDisplacement[k] : 0.0;
                 y[k] = k < state.YDisplacement.Count ? state.YDisplacement[k] : 0.0;
             }
-            return new MechanicalToHydraulic(time, reference, depth, velocity, acceleration, drillString.PoissonRatio, state.HoleDepth, state.BitOnBotton, spin, x, y);
+            return new MechanicalToHydraulic(time, reference, depth, velocity, acceleration, drillString.PoissonRatio, state.HoleDepth, state.BitOnBotton, spin, x, y)
+            {
+                MotorRelativeSpeed = parameters.UseMudMotor ? state.MudRotorAngularVelocity - state.MudStatorAngularVelocity : 0.0
+            };
         }
 
         /// <summary>

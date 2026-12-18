@@ -33,6 +33,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         // holds the same instances and evaluates them at every sub-step.
         private readonly RampedBoundaryCondition pump;
         private readonly RampedBoundaryCondition outlet;
+        // Stage 10: the back-pressure pump into the top of the annulus, upstream of the MPD choke; null without a choke
+        private readonly RampedBoundaryCondition? backPressurePump;
         // Absolute pressure at the wellhead without back pressure [Pa]
         private readonly double wellheadPressure;
         // Density of the mud at pump-suction conditions [kg/m³]: converts the volumetric set points into mass
@@ -83,6 +85,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             double initialMassRate = suctionDensity * configuration.FlowRate;
             pump = new RampedBoundaryCondition(HydraulicBoundaryKind.MassRate, initialMassRate, configuration.HydraulicPumpRampTime);
             outlet = new RampedBoundaryCondition(HydraulicBoundaryKind.Pressure, OutletPressure(configuration.SurfaceBackPressure), configuration.HydraulicPumpRampTime);
+            if (!(configuration.HydraulicChokeArea >= 0.0) || !(configuration.HydraulicBackPressurePumpRate >= 0.0))
+                throw new ArgumentException("The choke area and the back-pressure pump rate must be non-negative.", nameof(configuration));
+            if (configuration.HydraulicChokeArea > 0.0)
+                backPressurePump = new RampedBoundaryCondition(HydraulicBoundaryKind.MassRate, suctionDensity * configuration.HydraulicBackPressurePumpRate, configuration.HydraulicPumpRampTime);
 
             // Flow passages inside the string (pipe bodies, tool joints, BHA components, bit nozzles) from the top
             // of the string to the bit, at the initial configuration. In mode OneWay these MDs are the reference
@@ -104,6 +110,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                 int subSteps = (int)Math.Ceiling(spacing / configuration.HydraulicGridLength);
                 Circulation = Build(configuration, wellbore, configuration.TimeStep / subSteps);
             }
+            // Mode TwoWay with a mud motor: the rotor turns at its speed in the start state of the mechanics
+            if (Circulation.Motor != null)
+                Circulation.Motor.RelativeSpeed = Kinematics?.MotorRelativeSpeed ?? 0.0;
             // Start at t = 0 in steady circulation at the first pump rate (in hydrostatic balance when it is zero),
             // marched from the outlet pressure down the annulus, across the bit and up the string, so that the
             // simulation does not begin with a start-up transient
@@ -144,9 +153,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <summary>Density of the mud at pump-suction conditions, which converts volumetric set points [kg/m³].</summary>
         public double SuctionDensity => suctionDensity;
 
-        /// <summary>Pressure at the top of the string, the SPP until surface lines are modelled [Pa, absolute].</summary>
-        /// <remarks>The pressure of the pump node, which is the top of the string interior.</remarks>
-        public double TopOfStringPressure => Circulation.PumpNode.Pressure;
+        /// <summary>Pressure at the top of the string [Pa, absolute]; also the SPP when no surface lines are modelled.</summary>
+        /// <remarks>The pressure of node N0, the top of the string interior.</remarks>
+        public double TopOfStringPressure => Circulation.StringTopNode.Pressure;
+
+        /// <summary>Pressure at the pump node [Pa, absolute]: the standpipe pressure upstream of the surface lines when they are modelled (stage 10), otherwise the top of the string.</summary>
+        public double StandpipePressure => Circulation.PumpNode.Pressure;
 
         /// <summary>Annulus pressure at the bit [Pa, absolute].</summary>
         /// <remarks>The pressure of the bit-outlet node, on the annulus side of the bit nozzles.</remarks>
@@ -166,16 +178,88 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// <summary>Returns at the annulus outlet, at pump-suction conditions [m³/s].</summary>
         /// <remarks>
         /// The outlet node holds a prescribed pressure; its external mass rate is what that condition lets into
-        /// the well, negative when mud leaves it, so the returns are its opposite.
+        /// the well, negative when mud leaves it, so the returns are its opposite. With an MPD choke the outlet node is
+        /// downstream of it and also takes what the back-pressure pump injects at the top of the annulus, which is taken
+        /// out here: the returns are what leaves the annulus.
         /// </remarks>
-        public double FlowRateOut => -Circulation.OutletNode.ExternalMassRate / suctionDensity;
+        public double FlowRateOut => -(Circulation.OutletNode.ExternalMassRate + (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0)) / suctionDensity;
+
+        /// <summary>Pressure at the top of the annulus [Pa, absolute]: upstream of the MPD choke when there is one (stage 10).</summary>
+        public double AnnulusOutletPressure => Circulation.AnnulusOutletNode.Pressure;
+
+        /// <summary>Rate of the back-pressure pump at pump-suction conditions [m³/s]; 0 without an MPD choke (stage 10).</summary>
+        public double BackPressurePumpRate => (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0) / suctionDensity;
+
+        /// <summary>The MPD choke (stage 10); null without one.</summary>
+        public Network.LumpedElements.Choke? Choke => Circulation.ChokeLink?.Element as Network.LumpedElements.Choke;
+
+        /// <summary>
+        /// Sets the back-pressure pump rate at pump-suction conditions [m³/s], reached through the ramp from now on (stage
+        /// 10); needs an MPD choke.
+        /// </summary>
+        public void SetBackPressurePumpRate(double flowRate)
+        {
+            if (backPressurePump == null)
+                throw new InvalidOperationException("A back-pressure pump needs an MPD choke.");
+            if (!(flowRate >= 0.0) || double.IsInfinity(flowRate))
+                throw new ArgumentOutOfRangeException(nameof(flowRate), "The back-pressure pump rate must be non-negative and finite.");
+            backPressurePump.SetTarget(suctionDensity * flowRate, Time);
+        }
 
         /// <summary>Pressure drop across the bit nozzles [Pa].</summary>
-        /// <remarks>Pressure of the string side minus pressure of the annulus side of the bit orifice.</remarks>
-        public double BitPressureDrop => Circulation.BitInletNode.Pressure - Circulation.BitOutletNode.Pressure;
+        /// <remarks>
+        /// Pressure of the string side minus pressure of the annulus side of the bit link, less the pressure drop of the
+        /// power section of a mud motor (stage 9), which the link also holds.
+        /// </remarks>
+        public double BitPressureDrop => Circulation.BitInletNode.Pressure - Circulation.BitOutletNode.Pressure - Circulation.MotorPressureDrop;
 
-        /// <summary>Mass rate through the bit nozzles, positive from the string into the annulus [kg/s].</summary>
-        public double BitMassRate => Circulation.BitLink.MassRate;
+        /// <summary>Mass rate through the bit nozzles, positive from the string into the annulus [kg/s]; without the bearing leak of a motor.</summary>
+        public double BitMassRate => Circulation.BitNozzleMassRate;
+
+        /// <summary>Mass rate through the mud motor, or through the bit link without one, positive downwards [kg/s].</summary>
+        public double MotorMassRate => Circulation.BitLink.MassRate;
+
+        /// <summary>Density of the mud in the motor, as its element sees it over a step [kg/m³]: the mean of N1 and N2.</summary>
+        public double MotorDensity => Circulation.BitLink.Density > 0.0 ? Circulation.BitLink.Density : BitInletDensity;
+
+        /// <summary>True when the bit link holds a mud motor (stage 9).</summary>
+        public bool HasMotor => Circulation.Motor != null;
+
+        /// <summary>Pressure drop of the power section of the mud motor [Pa]; 0 without one (stage 9).</summary>
+        public double MotorPressureDrop => Circulation.MotorPressureDrop;
+
+        /// <summary>
+        /// The power section over the next hydraulic steps (stage 9), as the mechanics saw it over its outer step: a linear law
+        /// around the mean pressure drop of its torque and the mean flow it took (note D4). Null solves the motor law at
+        /// <see cref="MotorRelativeSpeed"/>, as the initial state does.
+        /// </summary>
+        public Network.LumpedElements.MotorInterfaceLaw? MotorInterface
+        {
+            get => Circulation.Motor?.Interface;
+            set
+            {
+                if (value is Network.LumpedElements.MotorInterfaceLaw law && !(double.IsFinite(law.MeanPressureDrop) && double.IsFinite(law.FlowRate) && law.Impedance > 0.0 && double.IsFinite(law.Impedance)))
+                    throw new ArgumentOutOfRangeException(nameof(value), "The motor interface needs a finite pressure drop and flow and a positive, finite impedance.");
+                if (Circulation.Motor != null)
+                    Circulation.Motor.Interface = value;
+            }
+        }
+
+        /// <summary>
+        /// Speed of the rotor relative to the stator over the next hydraulic step [rad/s] (stage 9): the coupling sets the mean
+        /// speed over the outer step of the mechanics before <see cref="Advance(MechanicalToHydraulic)"/>.
+        /// </summary>
+        public double MotorRelativeSpeed
+        {
+            get => Circulation.Motor?.RelativeSpeed ?? 0.0;
+            set
+            {
+                if (!double.IsFinite(value))
+                    throw new ArgumentOutOfRangeException(nameof(value), "The rotor speed must be finite.");
+                if (Circulation.Motor != null)
+                    Circulation.Motor.RelativeSpeed = value;
+            }
+        }
 
         /// <summary>Total flow area of the bit nozzles [m²].</summary>
         public double BitNozzleArea => Circulation.BitOrifice.Area;
@@ -192,7 +276,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// fills each new stand at the top of the string is also taken from the pit, with the mud its closed
         /// volume displaces when the stand lies below the outlet (stage 6 step 4).
         /// </remarks>
-        public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass - Circulation.StringElementMass) / suctionDensity;
+        /// <remarks>The back-pressure pump of an MPD choke also takes its mud from the pit.</remarks>
+        public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass - (Circulation.BackPressurePumpNode?.CumulativeExternalMass ?? 0.0)
+                                          - Circulation.StringElementMass) / suctionDensity;
 
         /// <summary>
         /// Residual of the mass balance of the well since the start [kg]: M(t) − M⁰ − ∫(ṁ_pump + ṁ_outlet)dt − Σ ΔM_e
@@ -200,7 +286,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// points to a mass error of the scheme.
         /// </summary>
         public double InventoryResidual =>
-            Circulation.Network.Mass - initialMass - Circulation.PumpNode.CumulativeExternalMass - Circulation.OutletNode.CumulativeExternalMass - Circulation.EventMass;
+            Circulation.Network.Mass - initialMass - Circulation.PumpNode.CumulativeExternalMass - Circulation.OutletNode.CumulativeExternalMass
+            - (Circulation.BackPressurePumpNode?.CumulativeExternalMass ?? 0.0) - Circulation.EventMass;
 
         /// <summary>Mass in the well [kg].</summary>
         public double Mass => Circulation.Network.Mass;
@@ -379,7 +466,32 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                 // that knows where the hole diameter changes
                 Kinematics = Kinematics,
                 HoleSectionBottomDepths = wellbore.SectionBottomDepths,
-                BitCheckValve = configuration.HydraulicBitFloatValve
+                BitCheckValve = configuration.HydraulicBitFloatValve,
+                BitCheckValveCrackingPressure = configuration.HydraulicFloatValveCrackingPressure,
+                // Stage 9: in mode TwoWay a mud motor is a hydraulic machine above the bit, with its bearing leak
+                Motor = MotorCharacteristicsOf(configuration),
+                MotorBearingLeakArea = MotorCharacteristicsOf(configuration) != null ? configuration.MudMotorBearingLeakArea : 0.0,
+                // Stage 10: the surface lines between the pump and the top of the string, Δp = C·Q²
+                SurfaceLine = configuration.HydraulicSurfaceLineConstant > 0.0
+                    ? new Network.LumpedElements.ToolPressureLoss(configuration.HydraulicSurfaceLineConstant, storageVolume: configuration.HydraulicSurfaceLineVolume)
+                    : null,
+                // Stage 10: an MPD choke at the annulus outlet, with a back-pressure pump upstream of it
+                OutletChoke = configuration.HydraulicChokeArea > 0.0 ? new Network.LumpedElements.Choke(configuration.HydraulicChokeArea) : null,
+                BackPressurePump = backPressurePump
             });
+
+        /// <summary>
+        /// The mud motor of mode TwoWay (stage 9), calibrated on the speed-torque curve of the mechanics at its nominal
+        /// flow; null in the other modes or without a motor, where the mechanics keeps its curve and the hydraulics has no
+        /// motor.
+        /// </summary>
+        public static Network.LumpedElements.MotorCharacteristics? MotorCharacteristicsOf(Configuration configuration)
+        {
+            if (!configuration.UseMudMotor || configuration.HydraulicCouplingMode != HydraulicCouplingMode.TwoWay)
+                return null;
+            var motor = new MudMotor();
+            return Network.LumpedElements.MotorCharacteristics.FromTorqueCurve(motor.V_motor, motor.omega0_motor, motor.T_max_motor, motor.alpha_motor,
+                configuration.MudMotorMechanicalEfficiency, configuration.MudMotorLinearLeakageFraction);
+        }
     }
 }

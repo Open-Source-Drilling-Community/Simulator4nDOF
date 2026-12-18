@@ -487,6 +487,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
         /// <returns>The bending stiffness of the element [N/m].</returns>
         public static double LateralBendingStiffness(double youngModulus, double secondMomentOfArea, double length) =>
             Math.PI * Math.PI * Math.PI * Math.PI * youngModulus * secondMomentOfArea / (2.0 * length * length * length);
+        // Mud motor of mode TwoWay (stage 9, note D4): its torque follows from the flow the hydraulics gives and the rotor
+        // speed; null for the speed-torque curve
+        private HydraulicMotorCoupling? hydraulicMotor;
+
+        /// <summary>Mode TwoWay with a mud motor: the motor torque comes from the hydraulic motor law (stage 9); null restores the curve.</summary>
+        public void SetHydraulicMotor(HydraulicMotorCoupling? motor) => hydraulicMotor = motor;
+
         /// <summary>
         /// Takes the loads of the transient hydraulics for the next outer step (coupling mode TwoWay, note D3 section
         /// 4.2): the consistent nodal loads of the fluid, the Poisson term of each axial-torsional element, the mass of
@@ -911,6 +918,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             if (!parameters.UseMudMotor)
             {
                 state.MudTorque = 0;
+            }
+            else if (hydraulicMotor != null)
+            {
+                // Mode TwoWay: η·V·Δp_m, with Δp_m from the flow through the motor and the relative rotor speed
+                state.MudTorque = hydraulicMotor.Torque(state.MudRotorAngularVelocity - state.MudStatorAngularVelocity).Torque;
             }
             else
             {

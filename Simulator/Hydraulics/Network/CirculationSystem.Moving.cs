@@ -232,8 +232,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             RebuildStringMaps();
 
             // Reconnect the pump and the node below the top conduit
-            PumpNode.Disconnect(old, FlowPathEnd.Inlet);
-            PumpNode.Connect(branch, FlowPathEnd.Inlet);
+            StringTopNode.Disconnect(old, FlowPathEnd.Inlet);
+            StringTopNode.Connect(branch, FlowPathEnd.Inlet);
             stringNodes[1].Disconnect(old, FlowPathEnd.Outlet);
             stringNodes[1].Connect(branch, FlowPathEnd.Outlet);
             stringPath[0] = Segment(stringItems[0], downward: true);
@@ -285,7 +285,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 AddHoleInterval(j);
             // N2 at the grid point nearest to the bit, with at least two annulus intervals above it
             bitPoint = NearestGridPoint(kinematics.BitDepth);
-            var outletNode = new HydraulicNode("annulus outlet", definition.Outlet);
+            HydraulicNode outletNode = CreateAnnulusOutletNode();
             (ConduitBranch annulus, ConduitBranch? openHole) = CreateWellboreBranches(bitPoint);
             BitOutletNode.Connect(annulus, FlowPathEnd.Inlet);
             outletNode.Connect(annulus, FlowPathEnd.Outlet);
@@ -992,9 +992,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // New branches, connected in place of the old ones
             (ConduitBranch annulus, ConduitBranch? openHole) = CreateWellboreBranches(newBitPoint);
             BitOutletNode.Disconnect(oldAnnulus, FlowPathEnd.Inlet);
-            OutletNode.Disconnect(oldAnnulus, FlowPathEnd.Outlet);
+            AnnulusOutletNode.Disconnect(oldAnnulus, FlowPathEnd.Outlet);
             BitOutletNode.Connect(annulus, FlowPathEnd.Inlet);
-            OutletNode.Connect(annulus, FlowPathEnd.Outlet);
+            AnnulusOutletNode.Connect(annulus, FlowPathEnd.Outlet);
             if (oldOpenHole != null)
             {
                 BitOutletNode.Disconnect(oldOpenHole, FlowPathEnd.Inlet);

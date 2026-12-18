@@ -24,6 +24,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
             // rheology is then taken at p₂, the only pressure of the context)
             if (element is ResistanceElement resistance)
                 return downstreamPressure + resistance.PressureLoss(massRate, context).PressureLoss;
+            // A mud motor: the drop of its power section at this mass rate, Q_L⁻¹(ṁ/ρ − V·ω), on top of the upstream
+            // pressure of what lies below it
+            if (element is PositiveDisplacementMotor motor)
+                return UpstreamPressure(motor.Below, massRate, downstreamPressure, density, temperature) + motor.PressureDrop(massRate, density);
 
             // Any other element: Newton on p₁ for ṁ(p₁, p₂) = ṁ, starting from p₁ = p₂ (no flow)
             double p1 = downstreamPressure;
