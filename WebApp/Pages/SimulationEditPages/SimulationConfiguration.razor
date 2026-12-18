@@ -75,17 +75,17 @@
         </MudItem>
     </MudGrid>
 
-    @* Transient hydraulic model. TwoWay comes with a later stage; non-Newtonian rheology with stage 4. *@
+    @* Transient hydraulic model *@
     <MudText Typo="Typo.subtitle2" Class="mt-4">Transient hydraulic model</MudText>
     <MudGrid Style="margin-top:-0px;">
         <MudItem Style="width:250px;">
-            @* TwoWay is not offered: the server rejects it until its stage is implemented *@
             <MudSelect T="HydraulicCouplingMode" Label="Hydraulic coupling mode" Dense="true"
                        Value="Simulation.Config.HydraulicCouplingMode"
                        ValueChanged="mode => Simulation.Config.HydraulicCouplingMode = mode">
                 <MudSelectItem Value="HydraulicCouplingMode.Off">Off (static flow model only)</MudSelectItem>
                 <MudSelectItem Value="HydraulicCouplingMode.Uncoupled">Uncoupled (hydraulics without exchange)</MudSelectItem>
                 <MudSelectItem Value="HydraulicCouplingMode.OneWay">One way (hydraulics follows the string)</MudSelectItem>
+                <MudSelectItem Value="HydraulicCouplingMode.TwoWay">Two way (hydraulics also loads the string)</MudSelectItem>
             </MudSelect>
         </MudItem>
         @* The options of the hydraulic model are shown only when it runs *@
@@ -123,8 +123,8 @@
                                   SIValue="Simulation.Config.HydraulicGridLength"
                                   SIValueNullableChanged="val => { if (val != null) Simulation.Config.HydraulicGridLength = (double)val; }" />
             </MudItem>
-            @* Eccentricity and rotation factors on the annular friction: they need the position and the rotation of the string, which only mode OneWay passes to the hydraulics. Inputs outside the ranges of the correlations are logged by the server *@
-            @if (Simulation.Config.HydraulicCouplingMode == HydraulicCouplingMode.OneWay)
+            @* Eccentricity and rotation factors on the annular friction: they need the position and the rotation of the string, which only modes OneWay and TwoWay pass to the hydraulics. Inputs outside the ranges of the correlations are logged by the server *@
+            @if (Simulation.Config.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay)
             {
                 <MudItem Style="width:250px;">
                     <MudSelect T="HydraulicAnnularCorrection" Label="Annular friction correction" Dense="true"

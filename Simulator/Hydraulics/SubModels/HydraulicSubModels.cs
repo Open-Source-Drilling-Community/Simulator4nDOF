@@ -1,4 +1,5 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Composition;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
@@ -45,6 +46,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         /// Defaults to <see cref="HydraulicConventions.DefaultVapourPressure"/>, water at 20 °C.
         /// </summary>
         public double VapourPressure { get; init; } = HydraulicConventions.DefaultVapourPressure;
+
+        /// <summary>
+        /// Fluids other than the drilling fluid that the well can hold (stage 11): pills, spacers, a new mud. Empty by
+        /// default, and the solver then carries no composition at all.
+        /// </summary>
+        public IReadOnlyList<HydraulicFluid> AdditionalFluids { get; init; } = Array.Empty<HydraulicFluid>();
+
+        private FluidSet? fluids;
+
+        /// <summary>
+        /// The fluids of the simulation (stage 11): fluid 0 is the drilling fluid of <see cref="LiquidPvt"/> and
+        /// <see cref="Rheology"/>, then <see cref="AdditionalFluids"/>. Built once, so that every branch shares it.
+        /// </summary>
+        public FluidSet Fluids => fluids ??= new FluidSet(new[] { new HydraulicFluid("drilling fluid", LiquidPvt, Rheology) }.Concat(AdditionalFluids).ToList());
 
         /// <summary>The friction law that applies to a cross-section.</summary>
         public IWallFrictionModel FrictionFor(FlowGeometry geometry) =>

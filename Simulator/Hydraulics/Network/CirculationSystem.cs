@@ -105,6 +105,39 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>A check valve (float valve) above the bit nozzles, which stops reverse flow into the string.</summary>
         public bool BitCheckValve { get; init; }
+
+        /// <summary>Pressure difference that opens the float valve in the normal direction [Pa] (stage 10); 0 for a basic check valve.</summary>
+        public double BitCheckValveCrackingPressure { get; init; }
+
+        /// <summary>
+        /// A mud motor just above the bit (stage 9, note D4): its power section in series with the nozzles; null without
+        /// a motor. Its relative rotor speed is set through <see cref="CirculationSystem.Motor"/>.
+        /// </summary>
+        public MotorCharacteristics? Motor { get; init; }
+
+        /// <summary>
+        /// Flow area of the bearing leak of the mud motor [m²] (stage 10): an orifice from the string below the power
+        /// section to the annulus, in parallel with the bit nozzles; 0 for none.
+        /// </summary>
+        public double MotorBearingLeakArea { get; init; }
+
+        /// <summary>
+        /// The surface lines between the pump and the top of the string (standpipe, hose, swivel; stage 10): a lumped
+        /// element, after which the pump node is the standpipe; null to put the pump at the top of the string.
+        /// </summary>
+        public ResistanceElement? SurfaceLine { get; init; }
+
+        /// <summary>
+        /// A choke at the annulus outlet (MPD choke, stage 10): the mud leaves the annulus through it into
+        /// <see cref="Outlet"/>, which is then the pressure downstream of the choke; null for none.
+        /// </summary>
+        public Choke? OutletChoke { get; init; }
+
+        /// <summary>
+        /// A back-pressure pump (stage 10): a mass rate into the top of the annulus, upstream of <see cref="OutletChoke"/>,
+        /// which it needs; null for none.
+        /// </summary>
+        public IHydraulicBoundaryCondition? BackPressurePump { get; init; }
     }
 
     /// <summary>A quantity tabulated against measured depth, interpolated linearly and held constant outside.</summary>
@@ -241,6 +274,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             return (1.0 - fraction) * TopNode!.Density + fraction * BottomNode!.Density;
         }
 
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> at an MD inside the segment (stage 11).</summary>
+        public double MassFractionAt(double measuredDepth, int fluid)
+        {
+            // Conduit: the batch found at that abscissa; lumped element: straight line between its two nodes
+            if (Branch != null)
+                return Branch.MassFractionAt(Abscissa(measuredDepth), fluid);
+            double fraction = Fraction(measuredDepth);
+            return (1.0 - fraction) * TopNode!.MassFraction(fluid) + fraction * BottomNode!.MassFraction(fluid);
+        }
+
         /// <summary>Velocity at an MD, positive in the direction of normal circulation [m/s].</summary>
         public double VelocityAt(double measuredDepth)
         {
@@ -359,8 +402,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 : 0.0;
 
             // Nodes along the string: N0 (pump), junctions, N1 above the nozzles, then N2 outside the bit
-            // N0 carries the pump's mass rate
-            PumpNode = new HydraulicNode("pump", definition.Pump);
+            // N0 carries the pump's mass rate; with surface lines it is the top of the string, and the pump node is the
+            // standpipe, joined to it by the lines
+            StringTopNode = definition.SurfaceLine == null ? new HydraulicNode("pump", definition.Pump) : new HydraulicNode("top of string");
+            PumpNode = definition.SurfaceLine == null ? StringTopNode : new HydraulicNode("standpipe", definition.Pump);
             // N2: without annulus, it holds the prescribed outlet pressure (the annulus pressure at the bit); with
             // an annulus, it is a junction whose storage is the lumped open hole, if any
             BitOutletNode = definition.Annulus == null
@@ -368,7 +413,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 : new HydraulicNode("bit (annulus side)", null, OpenHoleStorageVolume);
             // Node k sits at the top of item k; the last node, N1, at the bottom of the last item
             stringNodes = new HydraulicNode[stringItems.Count + 1];
-            stringNodes[0] = PumpNode;
+            stringNodes[0] = StringTopNode;
             for (int k = 1; k < stringItems.Count; k++)
                 stringNodes[k] = new HydraulicNode($"string at {stringItems[k].TopDepth:F1} m");
             stringNodes[^1] = new HydraulicNode("bit (string side)");
@@ -378,14 +423,37 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Bit nozzles: an orifice of the total flow area of the nozzles, from N1 to N2, with no height change
             BitOrifice = new Orifice(drillString.BitTotalFlowArea, definition.BitDischargeCoefficient);
             // With a float valve, a check valve in series with the nozzles, closing over the regularisation mass
-            // rate of the orifice (at the fluid density of the reference sound speed, about that of the mud)
-            ILumpedHydraulicElement bitElement = definition.BitCheckValve
-                ? new CheckValve(BitOrifice, ReferenceDensity() * BitOrifice.Area * BitOrifice.RegularizationVelocity)
+            // rate of the orifice (at the fluid density of the reference sound speed, about that of the mud), and opening
+            // at its cracking pressure
+            ILumpedHydraulicElement nozzles = definition.BitCheckValve
+                ? new CheckValve(BitOrifice, ReferenceDensity() * BitOrifice.Area * BitOrifice.RegularizationVelocity, CheckValve.DefaultReverseResistanceFactor, definition.BitCheckValveCrackingPressure)
                 : BitOrifice;
-            BitLink = new HydraulicLink(definition.BitCheckValve ? "bit nozzles and float valve" : "bit nozzles", bitElement, BitInletNode, BitOutletNode);
+            BitNozzles = nozzles;
+            var names = new List<string> { definition.BitCheckValve ? "bit nozzles and float valve" : "bit nozzles" };
+            // The bearing leak of a mud motor bypasses the nozzles, from the string below the power section to the annulus
+            ILumpedHydraulicElement below = nozzles;
+            if (definition.MotorBearingLeakArea > 0.0)
+            {
+                below = new ParallelElement(new[] { nozzles, new Orifice(definition.MotorBearingLeakArea, definition.BitDischargeCoefficient) });
+                names.Add("bearing leak");
+            }
+            // A mud motor: its power section, in series with all that lies below it
+            ILumpedHydraulicElement bitElement = below;
+            if (definition.Motor != null)
+            {
+                Motor = new PositiveDisplacementMotor(definition.Motor, below);
+                bitElement = Motor;
+                names.Insert(0, "mud motor");
+            }
+            BitLink = new HydraulicLink(string.Join(", ", names), bitElement, BitInletNode, BitOutletNode);
 
-            // Links of the network so far: the lumped items of the string and the bit nozzles
+            // Links of the network so far: the surface lines, the lumped items of the string and the bit nozzles
             var links = new List<HydraulicLink>();
+            if (definition.SurfaceLine != null)
+            {
+                SurfaceLineLink = new HydraulicLink("surface lines", definition.SurfaceLine, PumpNode, StringTopNode);
+                links.Add(SurfaceLineLink);
+            }
             links.AddRange(stringItems.Where(item => item.Link != null).Select(item => item.Link!));
             links.Add(BitLink);
 
@@ -395,7 +463,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // A moving string: the annulus and the open hole are one wellbore grid fixed in MD, split at the
                 // grid point nearest to the bit (note D2 section 2)
                 (annulusItems, annulusNodes) = BuildMovingWellbore();
-                OutletNode = annulusNodes[^1];
             }
             else if (definition.Annulus != null)
             {
@@ -412,8 +479,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 annulusNodes[0] = BitOutletNode;
                 for (int k = 1; k < annulusItems.Count; k++)
                     annulusNodes[k] = new HydraulicNode($"annulus at {annulusItems[k].BottomDepth:F1} m");
-                annulusNodes[^1] = new HydraulicNode("annulus outlet", definition.Outlet);
-                OutletNode = annulusNodes[^1];
+                annulusNodes[^1] = CreateAnnulusOutletNode();
                 Connect(annulusItems, annulusNodes, downward: false);
                 links.AddRange(annulusItems.Where(item => item.Link != null).Select(item => item.Link!));
 
@@ -433,7 +499,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // outlet of the system
                 annulusItems = new List<Item>();
                 annulusNodes = new[] { BitOutletNode };
-                OutletNode = BitOutletNode;
+            }
+            // The top of the annulus holds the outlet pressure, unless an MPD choke separates it from the outlet
+            AnnulusOutletNode = annulusNodes[^1];
+            OutletNode = AnnulusOutletNode;
+            if (definition.OutletChoke != null)
+            {
+                OutletNode = new HydraulicNode("choke outlet", definition.Outlet);
+                ChokeLink = new HydraulicLink("MPD choke", definition.OutletChoke, AnnulusOutletNode, OutletNode);
+                links.Add(ChokeLink);
             }
 
             // Nodes that no conduit reaches hold their own pressure
@@ -483,8 +557,54 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>The network; an event of a moving string (stage 6) replaces it.</summary>
         public HydraulicNetwork Network { get; private set; }
 
-        /// <summary>N0, the pump at the top of the string.</summary>
+        /// <summary>The node that holds the pump: N0 at the top of the string, or the standpipe when there are surface lines.</summary>
         public HydraulicNode PumpNode { get; }
+
+        /// <summary>N0, the top of the string interior; <see cref="PumpNode"/> without surface lines.</summary>
+        public HydraulicNode StringTopNode { get; }
+
+        /// <summary>The surface lines from the standpipe to the top of the string; null without them.</summary>
+        public HydraulicLink? SurfaceLineLink { get; }
+
+        /// <summary>The power section of the mud motor above the bit; null without a motor.</summary>
+        public PositiveDisplacementMotor? Motor { get; }
+
+        /// <summary>The bit nozzles, with the float valve when there is one.</summary>
+        public ILumpedHydraulicElement BitNozzles { get; }
+
+        /// <summary>Pressure drop of the power section of the mud motor [Pa]; 0 without a motor.</summary>
+        /// <remarks>
+        /// Solved from the pressures of N1 and N2 with the law of the link, rather than inverted from its mass rate: at
+        /// nearly zero flow the inverse of the leakage law would magnify the round-off of the mass rate.
+        /// </remarks>
+        public double MotorPressureDrop => Motor == null ? 0.0 : Motor.PressureDrop(BitLinkContext());
+
+        /// <summary>The context in which the bit link sees N1 and N2: the hydrostatic head of its fluid added to p₁.</summary>
+        private LumpedElementContext BitLinkContext()
+        {
+            double density = BitLink.Density > 0.0 ? BitLink.Density : BitInletNode.Density;
+            double temperature = BitLink.Density > 0.0 ? BitLink.Temperature : BitInletNode.Temperature;
+            return new LumpedElementContext
+            {
+                Pressure1 = BitInletNode.Pressure + density * Constants.GravitationalAcceleration * BitLink.VerticalDepthChange,
+                Pressure2 = BitOutletNode.Pressure,
+                Density = density,
+                Temperature = temperature
+            };
+        }
+
+        /// <summary>Mass rate through the bit nozzles [kg/s]: that of the bit link, less the bearing leak of a motor.</summary>
+        public double BitNozzleMassRate
+        {
+            get
+            {
+                if (ReferenceEquals(BitNozzles, BitLink.Element) || (Motor != null && ReferenceEquals(Motor.Below, BitNozzles)))
+                    return BitLink.MassRate;
+                // A bearing leak in parallel: the nozzles see the pressure below the power section
+                LumpedElementContext context = BitLinkContext();
+                return BitNozzles.Evaluate(context with { Pressure1 = context.Pressure1 - MotorPressureDrop }).MassRate;
+            }
+        }
 
         /// <summary>N1, inside the string above the nozzles.</summary>
         public HydraulicNode BitInletNode { get; }
@@ -492,8 +612,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>N2, outside the bit; it holds the prescribed annulus pressure when there is no annulus.</summary>
         public HydraulicNode BitOutletNode { get; }
 
-        /// <summary>N3, the annulus outlet; <see cref="BitOutletNode"/> when there is no annulus.</summary>
+        /// <summary>
+        /// N3, the node that holds the outlet pressure: the annulus outlet, the outlet of the MPD choke when there is one,
+        /// or <see cref="BitOutletNode"/> when there is no annulus.
+        /// </summary>
         public HydraulicNode OutletNode { get; }
+
+        /// <summary>The top of the annulus: <see cref="OutletNode"/> without an MPD choke; with one, the node upstream of it, into which a back-pressure pump injects.</summary>
+        public HydraulicNode AnnulusOutletNode { get; }
+
+        /// <summary>The MPD choke from the annulus outlet to <see cref="OutletNode"/>; null without one.</summary>
+        public HydraulicLink? ChokeLink { get; }
+
+        /// <summary>The node of the back-pressure pump, the top of the annulus; null without a choke.</summary>
+        public HydraulicNode? BackPressurePumpNode => ChokeLink == null ? null : AnnulusOutletNode;
+
+        /// <summary>The node at the top of the annulus, with the outlet pressure or, upstream of an MPD choke, the back-pressure pump.</summary>
+        private HydraulicNode CreateAnnulusOutletNode()
+        {
+            if (definition.OutletChoke == null)
+            {
+                if (definition.BackPressurePump != null)
+                    throw new ArgumentException("A back-pressure pump needs an MPD choke.", nameof(definition));
+                return new HydraulicNode("annulus outlet", definition.Outlet);
+            }
+            if (definition.BackPressurePump != null && definition.BackPressurePump.Kind != HydraulicBoundaryKind.MassRate)
+                throw new ArgumentException("The back-pressure pump must prescribe a mass rate.", nameof(definition));
+            return new HydraulicNode("annulus outlet", definition.BackPressurePump);
+        }
 
         /// <summary>Closed end at the bottom of an open hole long enough to be a conduit; null otherwise.</summary>
         public HydraulicNode? HoleBottomNode { get; private set; }
@@ -547,6 +693,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Pressure in the annulus at an MD, clamped to the annulus [Pa]; NaN without annulus.</summary>
         public double AnnulusPressureAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).PressureAt(measuredDepth);
 
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> inside the string at an MD (stage 11).</summary>
+        public double StringMassFractionAt(double measuredDepth, int fluid) => Find(StringPath, measuredDepth).MassFractionAt(measuredDepth, fluid);
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> in the annulus at an MD (stage 11); NaN without annulus.</summary>
+        public double AnnulusMassFractionAt(double measuredDepth, int fluid) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).MassFractionAt(measuredDepth, fluid);
+
         /// <summary>Velocity in the annulus at an MD, positive upwards [m/s]; NaN without annulus.</summary>
         public double AnnulusVelocityAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).VelocityAt(measuredDepth);
 
@@ -571,6 +723,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // An outlet node without a conduit end (a lumped last item, or N2 without annulus) holds it itself
             if (OutletNode.HoldsOwnPressure)
                 OutletNode.InitializePressure(pressure);
+            // An MPD choke carries the returns and the back-pressure pump: the pressure upstream of it drives them through it
+            double chokeMassRate = massRate + (definition.BackPressurePump?.Evaluate(time) ?? 0.0);
+            if (ChokeLink != null)
+            {
+                pressure = march.UpstreamPressureOfElement(ChokeLink.Element, chokeMassRate, pressure, 0.0, TemperatureAt(Math.Max(OutletDepth, 0.0), time));
+                if (AnnulusOutletNode.HoldsOwnPressure)
+                    AnnulusOutletNode.InitializePressure(pressure);
+            }
 
             // Annulus, from the outlet down to N2: items run upwards from node k to node k + 1
             for (int k = annulusItems.Count - 1; k >= 0; k--)
@@ -600,10 +760,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             OpenHole?.InitializeAtRest(pressure, FlowPathEnd.Inlet, time);
 
             // Bit nozzles
-            // Pressure at N1 that drives ṁ through the orifice into N2, at the fluid temperature at the bit and
-            // with no height change
+            // Pressure at N1 that drives ṁ through the bit link (the orifice, with the float valve, the bearing leak and
+            // the motor when there are) into N2, at the fluid temperature at the bit and with no height change
             double bitTemperature = TemperatureAt(BitDepth, time);
-            pressure = march.UpstreamPressureOfElement(BitOrifice, massRate, pressure, BitLink.VerticalDepthChange, bitTemperature);
+            pressure = march.UpstreamPressureOfElement(BitLink.Element, massRate, pressure, BitLink.VerticalDepthChange, bitTemperature);
             if (BitInletNode.HoldsOwnPressure)
                 BitInletNode.InitializePressure(pressure);
 
@@ -627,6 +787,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 if (stringNodes[k].HoldsOwnPressure)
                     stringNodes[k].InitializePressure(pressure);
             }
+            // Surface lines, from the top of the string up to the standpipe, at the temperature at the top
+            if (SurfaceLineLink != null)
+            {
+                pressure = march.UpstreamPressureOfElement(SurfaceLineLink.Element, massRate, pressure, 0.0, TemperatureAt(Math.Max(StringTopDepth, 0.0), time));
+                PumpNode.InitializePressure(pressure);
+            }
 
             // Derived quantities of the state: link rates from the node pressures, storage volumes, external rates
             // and time
@@ -635,7 +801,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // evaluate the element's density differently): set them to ṁ exactly, then recompute the external
             // rates of the nodes with these rates
             foreach (HydraulicLink link in Network.Links)
-                link.InitializeMassRate(massRate);
+                link.InitializeMassRate(ReferenceEquals(link, ChokeLink) ? chokeMassRate : massRate);
             foreach (HydraulicNode node in Network.Nodes)
                 node.Synchronize(time);
         }
@@ -681,6 +847,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Every node of the system once: N0 to N1 along the string, N2, the annulus nodes above N2, and the hole bottom.</summary>
         private IEnumerable<HydraulicNode> AllNodes()
         {
+            // The standpipe, when surface lines separate it from the top of the string
+            if (!ReferenceEquals(PumpNode, StringTopNode))
+                yield return PumpNode;
             foreach (HydraulicNode node in stringNodes)
                 yield return node;
             // N2 is a separate node joined to N1 by the nozzles; the test guards against listing a node twice
@@ -689,6 +858,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // annulusNodes[0] is N2, already listed
             for (int k = 1; k < annulusNodes.Length; k++)
                 yield return annulusNodes[k];
+            // The outlet of an MPD choke
+            if (!ReferenceEquals(OutletNode, AnnulusOutletNode))
+                yield return OutletNode;
             if (HoleBottomNode != null)
                 yield return HoleBottomNode;
         }
@@ -696,12 +868,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>MD of a node [m], where a node that holds its own pressure takes its fluid temperature and TVD.</summary>
         private double NodeMeasuredDepth(HydraulicNode node)
         {
+            // The standpipe is taken at the top of the string, at the surface
+            if (!ReferenceEquals(PumpNode, StringTopNode) && ReferenceEquals(node, PumpNode))
+                return Math.Max(stringItems[0].TopDepth, 0.0);
             // String node k sits at the top of item k; N1, the last one, is taken at the bit
             int index = Array.IndexOf(stringNodes, node);
             if (index >= 0)
                 return index < stringItems.Count ? stringItems[index].TopDepth : BitDepth;
             if (ReferenceEquals(node, BitOutletNode))
                 return BitDepth;
+            // The outlet of an MPD choke, at the annulus outlet
+            if (!ReferenceEquals(OutletNode, AnnulusOutletNode) && ReferenceEquals(node, OutletNode))
+                return OutletDepth;
             // Annulus node k ≥ 1 sits at the top of item k − 1 (the outlet for the last one)
             index = Array.IndexOf(annulusNodes, node);
             if (index > 0)

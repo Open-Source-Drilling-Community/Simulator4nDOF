@@ -141,4 +141,27 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
                 new NewtonianWallFriction(), new ConstantRheologyProvider(new NewtonianRheology(0.02)))
         });
     }
+
+    /// <summary>A mud motor whose rotor stands still, above the bit nozzles (stage 9): passive and symmetric.</summary>
+    public class StoppedMotorContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() =>
+            new PositiveDisplacementMotor(MotorCharacteristics.FromTorqueCurve(1.59e-3, 11.31, 12000.0, 4.538), new Orifice(4.3e-4));
+    }
+
+    /// <summary>A mud motor whose rotor turns (stage 9): it displaces fluid without a pressure difference.</summary>
+    public class TurningMotorContract : LumpedHydraulicElementContract
+    {
+        protected override bool IsPassive => false;
+        protected override bool IsSymmetric => false;
+
+        protected override ILumpedHydraulicElement CreateElement() =>
+            new PositiveDisplacementMotor(MotorCharacteristics.FromTorqueCurve(1.59e-3, 11.31, 12000.0, 4.538, 0.85), new Orifice(4.3e-4)) { RelativeSpeed = 9.0 };
+    }
+
+    /// <summary>The bit nozzles and a bearing leak in parallel (stage 10).</summary>
+    public class ParallelElementContract : LumpedHydraulicElementContract
+    {
+        protected override ILumpedHydraulicElement CreateElement() => new ParallelElement(new ILumpedHydraulicElement[] { new Orifice(4.3e-4), new Orifice(2e-5) });
+    }
 }

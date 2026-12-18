@@ -37,6 +37,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         // Transient hydraulic model; null in coupling mode Off. In mode Uncoupled it exchanges nothing with the
         // mechanics, which keep the static SimulatorFlow.
         private readonly HydraulicModel? hydraulicModel;
+        // Loads of the hydraulics on the string in coupling mode TwoWay (stage 8, note D3); null in the other modes
+        private readonly HydraulicToMechanical? hydraulicLoads;
+        // Mud motor between the two models in coupling mode TwoWay (stage 9, note D4); null otherwise
+        private readonly HydraulicMotorCoupling? hydraulicMotor;
         // [m] The bit is on bottom while it is less than this above the deepest point reached
         private readonly double bitOnBottomTolerance;
 
@@ -71,15 +75,88 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             // initial configuration (string, bit and hole depths, wellbore, fluid, first set point) and starts in
             // steady circulation. Output keeps a reference to it so that the service can log the hydraulic
             // scalars and profiles together with those of the mechanics.
-            // In mode OneWay the hydraulics also starts from the position and motion of the string at t = 0.
+            // In modes OneWay and TwoWay the hydraulics also starts from the position and motion of the string at t = 0.
             if (configuration.HydraulicCouplingMode != HydraulicCouplingMode.Off)
             {
-                MechanicalToHydraulic? start = configuration.HydraulicCouplingMode == HydraulicCouplingMode.OneWay
-                    ? MechanicalToHydraulic.Capture(state, simulationParameters, 0.0)
-                    : null;
-                hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore, start);
+                // Mode TwoWay with a mud motor: the motor law of the hydraulics also gives the torque of the mechanics. A run
+                // that starts circulating starts with the rotor at its speed without load, Q/V, the speed at which the
+                // motor has no pressure drop to speak of, rather than with a stalled rotor under the full flow.
+                Hydraulics.Network.LumpedElements.MotorCharacteristics? motor = HydraulicModel.MotorCharacteristicsOf(configuration);
+                if (motor != null)
+                {
+                    MudMotor mudMotor = simulationParameters.MudMotor;
+                    hydraulicMotor = new HydraulicMotorCoupling(motor, mudMotor.I_rotor + mudMotor.M_rotor * Math.Pow(mudMotor.delta_rotor, 2) * Math.Pow(mudMotor.N_rotor, 2));
+                    state.MudStatorAngularVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1];
+                    if (configuration.HydraulicInitialEquilibrium)
+                        state.MudRotorAngularVelocity = state.MudStatorAngularVelocity + configuration.FlowRate / motor.Displacement;
+                }
+                hydraulicModel = BuildHydraulicModel(configuration);
+                // The flow through the motor is that of the pump at the density of the mud at the bit, not at pump suction:
+                // the rotor takes the speed of that flow, and the hydraulics starts again with it
+                if (hydraulicMotor != null && configuration.HydraulicInitialEquilibrium && configuration.FlowRate != 0.0)
+                {
+                    state.MudRotorAngularVelocity = state.MudStatorAngularVelocity + hydraulicModel.MotorMassRate / hydraulicModel.MotorDensity / hydraulicMotor.Characteristics.Displacement;
+                    hydraulicModel = BuildHydraulicModel(configuration);
+                }
+                if (configuration.HydraulicCouplingMode == HydraulicCouplingMode.TwoWay)
+                {
+                    hydraulicLoads = new HydraulicToMechanical(configuration.BitPumpOffArea);
+                    UpdateHydraulicLoads();
+                    // A run that starts circulating would start with a load step on the string: it starts instead in
+                    // the axial equilibrium under the loads of the initial state (note D3 section 4.7), unless the bit
+                    // is on bottom or would reach it. The hydraulics is then built again around the moved string.
+                    if (configuration.HydraulicInitialEquilibrium && StartInHydraulicEquilibrium())
+                    {
+                        hydraulicModel = BuildHydraulicModel(configuration);
+                        hydraulicLoads = new HydraulicToMechanical(configuration.BitPumpOffArea);
+                        UpdateHydraulicLoads();
+                    }
+                }
                 output.Hydraulics = hydraulicModel;
             }
+        }
+
+        /// <summary>The hydraulic model of the configuration, from the state of the mechanics now when it follows the string.</summary>
+        private HydraulicModel BuildHydraulicModel(in DataModel.Configuration configuration)
+        {
+            bool followsString = configuration.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay;
+            MechanicalToHydraulic? start = followsString ? MechanicalToHydraulic.Capture(state, parameters, 0.0) : null;
+            return new HydraulicModel(configuration, parameters.Trajectory, parameters.Wellbore, start);
+        }
+
+        /// <summary>Mode TwoWay: loads of the hydraulic state on the string in its current position, passed to the mechanics.</summary>
+        private void UpdateHydraulicLoads()
+        {
+            if (hydraulicModel == null || hydraulicLoads == null)
+                return;
+            hydraulicLoads.Update(hydraulicModel, state, parameters, state.BitOnBotton);
+            drillStringModel.SetHydraulicLoads(hydraulicLoads);
+            // The flow through the mud motor over the next outer step
+            if (hydraulicMotor != null)
+            {
+                hydraulicMotor.Update(hydraulicModel);
+                drillStringModel.SetHydraulicMotor(hydraulicMotor);
+            }
+        }
+
+        /// <summary>
+        /// Moves the string to its axial equilibrium under the current hydraulic loads, if the bit is off bottom and
+        /// stays off bottom.
+        /// </summary>
+        /// <returns>True when the string was moved.</returns>
+        private bool StartInHydraulicEquilibrium()
+        {
+            double holeDepth = Math.Max(state.HoleDepth, parameters.Input.InitialBitDepth);
+            if (parameters.Input.InitialBitDepth > holeDepth - bitOnBottomTolerance)
+                return false;
+            double[] displacement = drillStringModel.SolveAxialEquilibrium(state);
+            if (parameters.Input.InitialBitDepth + displacement[^1] > holeDepth - bitOnBottomTolerance || displacement.Any(d => !double.IsFinite(d)))
+            {
+                for (int j = 0; j < state.ZDisplacement.Count; j++)
+                    state.ZDisplacement[j] = 0.0;
+                return false;
+            }
+            return true;
         }
 
         /// <summary>The transient hydraulic model, or null in coupling mode Off.</summary>
@@ -134,9 +211,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             }
 
             // Hydraulics over [t, t + Δt] (section 3.6 of the integration plan): in mode Uncoupled before the
-            // mechanics, in mode OneWay after it, from the motion of the string over the step (note D2 section 6).
-            // Nothing is written to parameters.Flow in either mode.
-            bool oneWay = hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay;
+            // mechanics, in modes OneWay and TwoWay after it, from the motion of the string over the step (note D2
+            // section 6). Nothing is written to parameters.Flow in any mode. In mode TwoWay the mechanics takes the
+            // loads of the hydraulic state at t over the step: the coupling is explicit and staggered, the loads lag
+            // the motion by one outer step.
+            bool followsString = hydraulicModel?.FollowsString == true;
             double hydraulicTime = hydraulicModel?.Time ?? 0.0;
             if (hydraulicModel != null)
             {
@@ -145,12 +224,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 hydraulicModel.SetBoundaryConditions(setPoints.FlowRate, setPoints.SurfaceBackPressure);
                 // One outer step in CFL-limited sub-steps; a hydraulic failure stops the hydraulics only and is
                 // reported by hydraulicModel.FailureMessage
-                if (!oneWay)
+                if (!followsString)
                     hydraulicModel.Advance(parameters.OuterLoopTimeStep);
             }
+            // Mode TwoWay: the loads of the hydraulic state at t, on the string where it is now
+            UpdateHydraulicLoads();
             InnerStep();
-            // Mode OneWay: the hydraulics follows the string from its state at t to its state at t + Δt
-            if (oneWay && output.SimulationHealthy)
+            // Modes OneWay and TwoWay: the hydraulics follows the string from its state at t to its state at t + Δt; a mud
+            // motor crosses it with the law of the mechanics over the step (note D4)
+            if (hydraulicMotor != null)
+            {
+                hydraulicModel!.MotorRelativeSpeed = hydraulicMotor.MeanRelativeSpeed;
+                hydraulicModel.MotorInterface = hydraulicMotor.Interface;
+            }
+            if (followsString && output.SimulationHealthy)
                 hydraulicModel!.Advance(MechanicalToHydraulic.Capture(state, parameters, hydraulicTime + parameters.OuterLoopTimeStep));
             output.UpdateSSI(state.Step * parameters.OuterLoopTimeStep);
             state.Step += 1;
@@ -217,9 +304,27 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 // Mud motor
                 if (parameters.UseMudMotor)
                 {
-                    state.MudStatorAngularVelocity = state.WhirlVelocity[state.WhirlVelocity.Count - 1];
-                    state.MudRotorAngularVelocity = state.MudRotorAngularVelocity + parameters.InnerLoopTimeStep / (parameters.MudMotor.I_rotor + parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * Math.Pow(parameters.MudMotor.N_rotor, 2)) *
-                        (state.AngularAcceleration[state.AngularAcceleration.Count - 1] * parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * parameters.MudMotor.N_stator * parameters.MudMotor.N_rotor + state.MudTorque - state.TorqueOnBit);
+                    // The stator is the motor housing, which turns with the string at its last node
+                    state.MudStatorAngularVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1];
+                    if (hydraulicMotor == null)
+                    {
+                        state.MudRotorAngularVelocity = state.MudRotorAngularVelocity + parameters.InnerLoopTimeStep / (parameters.MudMotor.I_rotor + parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * Math.Pow(parameters.MudMotor.N_rotor, 2)) *
+                            (state.AngularAcceleration[state.AngularAcceleration.Count - 1] * parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * parameters.MudMotor.N_stator * parameters.MudMotor.N_rotor + state.MudTorque - state.TorqueOnBit);
+                    }
+                    else
+                    {
+                        // Mode TwoWay (stage 9, note D4): the same rotor equation, implicit in the motor torque, which
+                        // falls with the rotor speed at the rate k = −dT/dω_rel ≥ 0: ω⁺ = ω + Δt·F/(I + Δt·k). The motor
+                        // holds its speed stiffly where it leaks little, and an explicit step would oscillate there.
+                        double inertia = parameters.MudMotor.I_rotor + parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * Math.Pow(parameters.MudMotor.N_rotor, 2);
+                        double force = state.AngularAcceleration[state.AngularAcceleration.Count - 1] * parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * parameters.MudMotor.N_stator * parameters.MudMotor.N_rotor + state.MudTorque - state.TorqueOnBit;
+                        double before = state.MudRotorAngularVelocity - state.MudStatorAngularVelocity;
+                        double stiffness = -hydraulicMotor.Torque(before).Slope;
+                        state.MudRotorAngularVelocity += parameters.InnerLoopTimeStep * force / (inertia + parameters.InnerLoopTimeStep * stiffness);
+                        // The displaced volume of the step, at the mean speed of the step
+                        double after = state.MudRotorAngularVelocity - state.MudStatorAngularVelocity;
+                        hydraulicMotor.Accumulate(0.5 * (before + after), parameters.InnerLoopTimeStep, state.MudTorque);
+                    }
                 }
             }            
             // Bending moments
@@ -246,9 +351,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             parameters.Wellbore.UpdateWellbore(parameters.Drillstring);
             // The model arrays depend on the discretization and on the flow properties
             drillStringModel = new LumpedElementModel(in parameters, in bitRockModel);
-            // Mode OneWay: the hydraulics lengthens the top of the string and takes the mud of the new stand from
-            // the pit (stage 6 step 4)
-            if (hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay)
+            // Modes OneWay and TwoWay: the hydraulics lengthens the top of the string and takes the mud of the new
+            // stand from the pit (stage 6 step 4)
+            if (hydraulicModel?.FollowsString == true)
                 hydraulicModel.AddStringElement(MechanicalToHydraulic.Capture(state, parameters, hydraulicModel.Time), addedLength);
         }
     }
