@@ -21,6 +21,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     ///   with a mud in December 2026, before the threshold for moving walls: the hydraulics took 1.3–1.8 instead of
     ///   3.5–3.8 ms per step at 0.01 m³/s and 3.7–4.7 instead of 5.0–5.3 ms at 0.03 m³/s, and the whole outer step
     ///   10–20 % less.</item>
+    ///   <item><see cref="ConduitFrictionMethod.ApparentPowerLaw"/> (Rheology 1.5.0): the reduced friction of the
+    ///   SimplifiedTransientModel package, written for speed. The law is taken as a power law through its stress at the wall
+    ///   shear rate of that power law (K_a = K + τ_y/γ̇_wⁿ for Herschel–Bulkley), without the laminar flow curve; then the
+    ///   Metzner–Reed Re′, the laminar factors 64/Re′ and 96/Re′, smooth-wall Dodge–Metzner with three Newton steps (the
+    ///   roughness is not used), and a Darcy factor linear in Re′ between the Guillot limits. The weights are those of
+    ///   <see cref="ConduitFrictionMethod.HydraulicDiameter"/>. A package call costs about a third of
+    ///   <see cref="ConduitFrictionMethod.ReedPilehvari"/> in turbulent flow. With a yield stress the laminar friction is about
+    ///   10 % lower than with the flow curve, and in an annulus with n ≤ 0.5 the friction can fall as the flow rate rises
+    ///   between the Guillot limits.</item>
     /// </list>
     /// Every <see cref="GeneralizedNewtonianWallFriction"/> created without its own <c>Method</c> takes <see cref="Default"/>. The tests that check one method set it
     /// on the law they test, so the test suite passes with either default.
@@ -32,8 +41,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
 
         /// <summary>The method, if the friction laws support it.</summary>
         internal static ConduitFrictionMethod Validate(ConduitFrictionMethod method, string parameterName) =>
-            method is ConduitFrictionMethod.ReedPilehvari or ConduitFrictionMethod.HydraulicDiameter
+            method is ConduitFrictionMethod.ReedPilehvari or ConduitFrictionMethod.HydraulicDiameter or ConduitFrictionMethod.ApparentPowerLaw
                 ? method
-                : throw new ArgumentOutOfRangeException(parameterName, method, "The generalised Newtonian wall friction supports the methods ReedPilehvari and HydraulicDiameter.");
+                : throw new ArgumentOutOfRangeException(parameterName, method, "The generalised Newtonian wall friction supports the methods ReedPilehvari, HydraulicDiameter and ApparentPowerLaw.");
     }
 }

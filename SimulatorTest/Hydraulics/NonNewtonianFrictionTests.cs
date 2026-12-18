@@ -60,7 +60,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         public void BinghamLaminarPipeFlowFollowsBuckinghamReiner()
         {
             var rheology = new BinghamRheology(8.0, 0.025);
-            var model = new GeneralizedNewtonianWallFriction { RegularizationVelocity = 0.0 }; // the law itself, down to 1 mm/s
+            // The law itself, down to 1 mm/s; the laminar flow curve, which ApparentPowerLaw does not use
+            var model = new GeneralizedNewtonianWallFriction { RegularizationVelocity = 0.0, Method = ConduitFrictionMethod.ReedPilehvari };
             Assert.Multiple(() =>
             {
                 foreach (double velocity in new[] { 1e-3, 0.01, 0.1, 0.5 })
@@ -114,7 +115,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         [Test]
         public void QuemadaPipeAndAnnulusFlowMatchTheReferenceCases()
         {
-            var model = new GeneralizedNewtonianWallFriction { RegularizationVelocity = 0.0 }; // the law itself, at low velocities too
+            // The law itself, at low velocities too; the laminar flow curve, which ApparentPowerLaw does not use
+            var model = new GeneralizedNewtonianWallFriction { RegularizationVelocity = 0.0, Method = ConduitFrictionMethod.ReedPilehvari };
             // a general Quemada fluid, and the Casson case χ = 0, p = ½ with τ_y = η∞·γ̇c = 0.5 Pa
             var cases = new[] { new QuemadaRheology(0.05, 20.0, 0.8, 0.2), new QuemadaRheology(0.02, 25.0, 0.5, 0.0) };
             Assert.Multiple(() =>
@@ -484,8 +486,9 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         public void TheFitsOfOneMudGiveTheSameLossesInTheMeasuredRange()
         {
             // Robertson–Stiff and Quemada fits of a Herschel–Bulkley mud: the laws differ by a few per cent at the rheometer
-            // speeds, so the losses do too, in laminar and in turbulent flow
-            var model = new GeneralizedNewtonianWallFriction();
+            // speeds, so the losses do too, in laminar and in turbulent flow. With the laminar flow curve: ApparentPowerLaw takes the
+            // Herschel–Bulkley law at the wall shear rate of a power law and the other laws at their local slope
+            var model = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.ReedPilehvari };
             IRheologyModel Fit(HydraulicRheologyModel law) => RheologyProviderFromFits.FromFlowCurve(MudFlowCurve(), law).At(2e7, 330.0);
             IRheologyModel reference = Fit(HydraulicRheologyModel.HerschelBulkley);
             Assert.Multiple(() =>

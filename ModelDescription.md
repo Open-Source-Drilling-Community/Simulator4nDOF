@@ -673,6 +673,11 @@ $$
 - It is faster because the turbulent factor, an iterative solve, is only needed above $Re_L$, while the Churchill blend needs it from $Re'\approx1000$. With a mud, the hydraulics took 1.3–1.8 instead of 3.5–3.8 ms per step at 0.01 m³/s, and the whole outer step 10–20 % less (measured December 2026).
 - The tests that check one method set it on the law they test, so the test suite passes with either default.
 
+Set it to `ConduitFrictionMethod.ApparentPowerLaw` (Rheology 1.5.0) for the reduced friction of the SimplifiedTransientModel package, written for speed:
+- **Friction:** the law becomes a power law $K_a\dot\gamma^n$ through its stress at the wall shear rate of that power law, $\dot\gamma_w=\dot\gamma_N(3n+1)/(4n)$ in a pipe and $\dot\gamma_N(2n+1)/(3n)$ in a slot, so $K_a=K+\tau_y/\dot\gamma_w^n$ for Herschel–Bulkley; Quemada and Robertson–Stiff take $n$ as the local slope of the law. Then the Metzner–Reed $Re'$ with the laminar Darcy factors $64/Re'$ and $96/Re'$, smooth-wall Dodge–Metzner (constant 0.395, three Newton steps; the roughness is not used), and a Darcy factor linear in $Re'$ between Guillot's limits. The laminar flow curve is not used. The weights, the moving walls and $\mu'$ are those of `HydraulicDiameter`.
+- A package call costs about 145 ns in turbulent flow, against 400 ns with Reed and Pilehvari.
+- With a yield stress the laminar friction is about 10 % lower than with the flow curve, since the stress is taken at the wall shear rate of a power law. In an annulus with $n\le0.5$ the friction can fall as the flow rate rises between the Guillot limits, by up to about 20 % below the laminar friction with $n=0.3$.
+
 **Tool joints.** The expansion and contraction at each joint are spread along the pipe, $K_d=n_j\,K(\sigma)$:
 
 $$

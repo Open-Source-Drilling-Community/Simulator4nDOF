@@ -11,6 +11,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedElements;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+using ConduitFrictionMethod = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFrictionMethod;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
@@ -305,7 +306,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             const double step = 0.02;
             (double Circulation, double Surge) Run(HydraulicRheologyModel fitted)
             {
-                var friction = new GeneralizedNewtonianWallFriction();
+                // With the laminar flow curve, which ApparentPowerLaw does not use
+                var friction = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.ReedPilehvari };
                 var models = new HydraulicSubModels
                 {
                     LiquidPvt = newtonian.LiquidPvt,

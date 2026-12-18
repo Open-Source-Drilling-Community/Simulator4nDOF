@@ -21,14 +21,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     ///   turbulent factors, which starts to leave the laminar one at f·Re′ = 16.1. The stress is continuous and never below the
     ///   laminar one. The faster <see cref="ConduitFrictionMethod.HydraulicDiameter"/>, used up to Rheology 1.2.0, takes the
     ///   Metzner–Reed Re′ (8ρv²/τ_w in a pipe, 12ρv²/τ_w in a slot), the roughness on D_h, and a share of the turbulent excess
-    ///   that is linear in Re′ between the Guillot limits 3250 − 1150n′ and 4150 − 1150n′.</item>
+    ///   that is linear in Re′ between the Guillot limits 3250 − 1150n′ and 4150 − 1150n′. The reduced
+    ///   <see cref="ConduitFrictionMethod.ApparentPowerLaw"/> of the SimplifiedTransientModel package does not use the laminar
+    ///   flow curve: the law becomes a power law through its stress at the wall shear rate of that power law, with the
+    ///   Metzner–Reed Re′, smooth-wall Dodge–Metzner and the Guillot limits (see <see cref="WallFrictionMethod"/>).</item>
     ///   <item><b>Moving walls of an annulus:</b> the friction is first evaluated at the velocity relative to V_c = V_o + k·(V_i − V_o),
     ///   with k the <see cref="LaminarClingingConstant"/> of the annulus, and both walls carry the mean wall stress τ = (D_h/4)·dp/ds. Laminar flow keeps that stress τ_c,
     ///   which is exact for a Newtonian fluid but for the slot approximation, and an approximation for other fluids.
     ///   Outside laminar flow each wall gets (1 − w_s)·τ_c + w_s·τ(u − V_wall), with τ(u − V_wall) the stress at the velocity
     ///   relative to that wall and w_s = (w − w₀)/(1 − w₀), w the turbulence weight of the flow relative to V_c and w₀ the
     ///   weight at the start of the transition (<see cref="MovingWallWeightThreshold"/>; 0 with
-    ///   <see cref="ConduitFrictionMethod.HydraulicDiameter"/>, whose weight is 0 in laminar flow). The weight of the Churchill blend is
+    ///   <see cref="ConduitFrictionMethod.HydraulicDiameter"/> and <see cref="ConduitFrictionMethod.ApparentPowerLaw"/>, whose weight
+    ///   is 0 in laminar flow). The weight of the Churchill blend is
     ///   already above 0 in laminar flow, where the friction is at most 0.6 % above the laminar one; below w₀ both walls keep
     ///   τ_c, which saves two evaluations per call there, and w_s keeps the stresses continuous. Walls moving at the same
     ///   velocity give the stress at the velocity relative to them.</item>
@@ -46,7 +50,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// <para>
     /// The stresses report Re′, n′, the turbulence weight w = 1 − (f_L/f)¹² (the turbulent share of the Churchill blend) and the
     /// apparent viscosity at the wall of Reed and Pilehvari, μ′ = τ_w/(8·|u − V_c|/D_eff) = ρ·|u − V_c|·D_eff/Re′ (with
-    /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/>: the linear weight and μ′ = ρ·|u − V_c|·D_h/Re′), at the
+    /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/> and <see cref="ConduitFrictionMethod.ApparentPowerLaw"/>: the linear
+    /// weight and μ′ = ρ·|u − V_c|·D_h/Re′), at the
     /// velocity relative to V_c (the regularisation velocity near rest), for the corrections of an annulus (stage 7). Between
     /// fits Re′ and n′ are interpolated as the stress is, and the weight is taken from them on a smooth wall
     /// (<see cref="TurbulenceWeight"/>); only when the context requests them or the moving walls need the weight.
@@ -78,8 +83,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         private readonly double regularizationVelocity = DefaultRegularizationVelocity;
 
         /// <summary>
-        /// Method of the transitional and turbulent friction: <see cref="ConduitFrictionMethod.ReedPilehvari"/> or
-        /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/>; <see cref="WallFrictionMethod.Default"/> unless set.
+        /// Method of the friction: <see cref="ConduitFrictionMethod.ReedPilehvari"/>,
+        /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/> or <see cref="ConduitFrictionMethod.ApparentPowerLaw"/>;
+        /// <see cref="WallFrictionMethod.Default"/> unless set.
         /// </summary>
         public ConduitFrictionMethod Method
         {
@@ -220,14 +226,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         /// Share of the turbulent friction, the <see cref="ConduitFlow.TurbulenceWeight"/> of the package on a smooth wall; 0 for
         /// n′ ≥ 2, which the package treats as laminar. <see cref="ConduitFrictionMethod.ReedPilehvari"/>: the turbulent share of
         /// the Churchill blend, w = 1 − (f_L/f)¹² with f_L = 16/Re′ and f the Fanning factor of the package, 0 in laminar flow,
-        /// rising steeply in the transition, and 1 in turbulent flow. <see cref="ConduitFrictionMethod.HydraulicDiameter"/>: 0 up
+        /// rising steeply in the transition, and 1 in turbulent flow. <see cref="ConduitFrictionMethod.HydraulicDiameter"/> and
+        /// <see cref="ConduitFrictionMethod.ApparentPowerLaw"/>: 0 up
         /// to the Guillot limit Re_L = 3250 − 1150n′, 1 from Re_T = 4150 − 1150n′, linear in Re′ in between.
         /// </summary>
         public static double TurbulenceWeight(double reynoldsNumber, double flowBehaviourIndex, ConduitFrictionMethod method)
         {
             if (!(reynoldsNumber > 0.0) || double.IsInfinity(reynoldsNumber) || !(flowBehaviourIndex > 0.0) || !(flowBehaviourIndex < 2.0))
                 return 0.0;
-            if (method == ConduitFrictionMethod.HydraulicDiameter)
+            if (method is ConduitFrictionMethod.HydraulicDiameter or ConduitFrictionMethod.ApparentPowerLaw)
             {
                 double laminarLimit = PackageFriction.ReynoldsNumberLimitLaminar(flowBehaviourIndex);
                 double turbulentLimit = PackageFriction.ReynoldsNumberLimitTurbulent(flowBehaviourIndex);

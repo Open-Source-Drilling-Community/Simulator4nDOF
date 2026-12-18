@@ -128,6 +128,13 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
     [TestFixture("Quemada", ConduitFrictionMethod.HydraulicDiameter)]
     [TestFixture("RobertsonStiff", ConduitFrictionMethod.HydraulicDiameter)]
     [TestFixture("Fits", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("Newtonian", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("Bingham", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("PowerLaw", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("HerschelBulkley", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("Quemada", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("RobertsonStiff", ConduitFrictionMethod.ApparentPowerLaw)]
+    [TestFixture("Fits", ConduitFrictionMethod.ApparentPowerLaw)]
     public class GeneralizedNewtonianWallFrictionContract : WallFrictionModelContract
     {
         private readonly IRheologyModel rheology;
