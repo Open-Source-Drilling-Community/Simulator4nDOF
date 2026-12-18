@@ -687,6 +687,48 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         }
 
         /// <summary>
+        /// Shear stress of the annular fluid on the surface of the string at an MD [Pa], positive when it drags the
+        /// string downwards, towards increasing MD: τ_p of note D3 (section 3.1), the opposite of the inner-wall
+        /// stress of the annulus friction law. It is evaluated as the annulus branch evaluates its friction: the
+        /// cross-section of the string component at that MD in the hole there, the string surface moving with the
+        /// pipe, its eccentricity and rotation for the correction of stage 7, and the fluid state at that MD. Zero above
+        /// the outlet, where the string is in air, and for a string at rest, which has no wellbore grid.
+        /// </summary>
+        /// <remarks>
+        /// The stress includes the drag of the tool joints: the distributed minor loss K_d·ρ·u|u|/2 that the annulus
+        /// friction adds per unit flow area is a force of the joints on the mud, so the string takes it back, spread over
+        /// the body perimeter as K_d·ρ·u|u|/2·A/(π·D_body). The losses inside the string need no such term: the string and
+        /// the mud inside it make one system for the effective tension.
+        /// </remarks>
+        /// <param name="measuredDepth">MD [m].</param>
+        public double StringSurfaceShearStressAt(double measuredDepth)
+        {
+            if (kinematics == null || annulusItems.Count == 0 || pieces.Length == 0 || measuredDepth <= wellboreDepth[0])
+                return 0.0;
+            // The piece of string at the MD, from the positions of the last evaluation
+            int p = Array.BinarySearch(pieceBottom, measuredDepth);
+            p = p >= 0 ? p : ~p;
+            p = Math.Clamp(p, 0, pieces.Length - 1);
+            double hole = definition.HoleDiameterAt?.Invoke(measuredDepth) ?? throw new InvalidOperationException("A moving string needs the hole diameter at any MD.");
+            FrictionSegment segment = AnnularSegment(hole, materialComponents[pieces[p].Component], definition.Grid.AnnulusRoughness);
+            segment.Eccentricity = Eccentricity(pieceOffset[p], segment.OuterDiameter, segment.InnerDiameter);
+            segment.AngularVelocity = pieceAngularVelocity[p];
+            // The annulus abscissa runs upwards: the string surface moves towards +s when the pipe moves up
+            segment.InnerWallVelocity = -pieceVelocity[p];
+            segment.Length = 1.0;
+            double pressure = AnnulusPressureAt(measuredDepth);
+            double temperature = TemperatureAt(measuredDepth, Network.Time);
+            double velocity = AnnulusVelocityAt(measuredDepth);
+            double density = AnnulusDensityAt(measuredDepth);
+            (double inner, _) = ConduitFriction.WallStresses(segment, definition.SubModels.AnnulusFriction, definition.SubModels.AnnularCorrection,
+                velocity, density, definition.SubModels.Rheology.At(pressure, temperature));
+            double joints = 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity) * segment.FlowArea / (Math.PI * segment.InnerDiameter);
+            // τ_i and the joints drag the fluid towards −s, downwards; the fluid drags the string the other way. Upwards
+            // along −s is downwards along the MD, so the stress on the string, positive downwards, is −(τ_i + joints)
+            return -(inner + joints);
+        }
+
+        /// <summary>
         /// Inputs of the annular friction correction outside the ranges its correlations were fitted on, over the run
         /// (stage 7, decision 2): one summary per kind, with the times and MDs where they were seen.
         /// </summary>

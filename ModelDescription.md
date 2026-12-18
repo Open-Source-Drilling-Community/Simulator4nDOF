@@ -597,7 +597,7 @@ $$
 - $P_i=\pi D_i$ and $P_o=\pi D_o$ are the perimeters of the string and of the hole or casing; $A$ is the flow area. In a pipe, $D_i=0$.
 - $D_h=D_o-D_i$ is the hydraulic diameter of an annulus.
 - The flow keeps a radial gap of at least 12.7 mm.
-- The walls may move with velocities $V_i$ (the string surface) and $V_o=0$, so the stresses depend on the velocity relative to the walls. The string moves only in mode `OneWay` (section 3.10), which gives clinging, surge and swab.
+- The walls may move with velocities $V_i$ (the string surface) and $V_o=0$, so the stresses depend on the velocity relative to the walls. The string moves only in modes `OneWay` and `TwoWay` (section 3.10), which gives clinging, surge and swab.
 
 **Newtonian fluid** (`SubModels/WallFriction/NewtonianWallFriction.cs`). The Reynolds number uses the mean wall velocity:
 
@@ -670,7 +670,7 @@ $$
 
 $n_j$ is the number of joints per metre and $D_j$ the joint outer diameter. In the string interior, $\sigma$ is the area ratio of the joint bore to the body bore.
 
-**Eccentricity and rotation in the annulus** (`SubModels/AnnularCorrections/`). This applies in mode `OneWay` with `Config.HydraulicAnnularCorrection = EccentricityAndRotation`, after Cayeux's thesis [3]. The wall term of an annular piece is multiplied by $C_{rot}\,C_{ecc}$; $K_d$ is not.
+**Eccentricity and rotation in the annulus** (`SubModels/AnnularCorrections/`). This applies in modes `OneWay` and `TwoWay` with `Config.HydraulicAnnularCorrection = EccentricityAndRotation`, after Cayeux's thesis [3]. The wall term of an annular piece is multiplied by $C_{rot}\,C_{ecc}$; $K_d$ is not.
 - **Inputs:**
   - the eccentricity $e=\min\left(r/((D_o-D_i)/2),1\right)$, with $r=\sqrt{X^2+Y^2}$ the offset of the pipe from the hole axis given by the mechanics;
   - the diameter ratio $\kappa=D_i/D_o$;
@@ -755,7 +755,7 @@ N2 ── open hole (s down) ──► hole bottom (closed), or a storage volume
 - **Conduits and lumped items.** A section at least $2\Delta s_{min}$ long is a conduit with its own grid. A shorter one becomes a lumped element: a tool with pressure-loss constants, or a `ConduitFrictionElement`.
 - **Stand-pipe pressure** is the pressure at N0.
 
-**Moving string** (mode `OneWay`, `Network/CirculationSystem.Moving.cs`). The geometry follows the string as the mechanics moves it.
+**Moving string** (modes `OneWay` and `TwoWay`, `Network/CirculationSystem.Moving.cs`). The geometry follows the string as the mechanics moves it.
 - **String interior.**
   - Its grid points are material points of the pipe. The velocity $w$ is relative to the pipe, which moves with velocity $v$ and acceleration $a$.
   - The frame adds the force $f_{fr}=-\rho\left(a+w\,\partial v/\partial s\right)$.
@@ -796,17 +796,20 @@ $$
 | `Off` (default) | none | – |
 | `Uncoupled` | static layout at the initial position of the string, driven by the pump-rate and back-pressure set points | none |
 | `OneWay` | follows the position and motion of the string; optional eccentricity and rotation factors | mechanics → hydraulics |
-| `TwoWay` | not implemented; rejected | (hydraulics → mechanics as well) |
+| `TwoWay` | as `OneWay`; it also loads the string | mechanics ↔ hydraulics |
 
-In every mode the mechanics takes its pressures and fluid forces from its own static flow model (section 2). Its results are therefore the same in all modes, bit for bit, which the tests check. Feeding the transient pressures and friction back into the mechanics is the planned mode `TwoWay`.
+In modes `Off`, `Uncoupled` and `OneWay` the mechanics takes its pressures and fluid forces from its own static flow model (section 2). Its results are therefore the same in these modes, bit for bit, which the tests check. In mode `TwoWay` the static model holds a reference state, and the transient hydraulics adds the departures from it (below).
 
 **Order of the calls in one outer step** (`Solver.OuterStep`, step $\Delta t_o$):
 1. The set points go to the mechanics and the top-drive controller.
-2. If the string moves, the mechanics updates its trajectory-dependent data. When a new element enters the string, the mechanics adds it; in mode `OneWay` the hydraulics adds the same length to the top of its string interior.
+2. If the string moves, the mechanics updates its trajectory-dependent data. When a new element enters the string, the mechanics adds it; in modes `OneWay` and `TwoWay` the hydraulics adds the same length to the top of its string interior.
 3. The pump rate and back pressure go to the hydraulic boundary conditions.
 4. In mode `Uncoupled`, the hydraulics advances by $\Delta t_o$.
-5. The mechanics advances by $\Delta t_o$ in its inner steps.
-6. In mode `OneWay`, the state of the mechanics at $t+\Delta t_o$ is captured. The hydraulics then advances from the previous capture to this one.
+5. In mode `TwoWay`, the loads of the hydraulic state at $t$ on the string at $t$ go to the mechanics; they stay fixed over the step.
+6. The mechanics advances by $\Delta t_o$ in its inner steps.
+7. In modes `OneWay` and `TwoWay`, the state of the mechanics at $t+\Delta t_o$ is captured. The hydraulics then advances from the previous capture to this one.
+
+The coupling is explicit, mechanics first. The hydraulics cannot go first: its kinematics interpolates between two captured states of the string and cannot correct a predicted one.
 
 **What is captured** (`Hydraulics/Coupling/MechanicalToHydraulic.cs`). Per lateral node $k$:
 - the reference MD $\xi_k$ and the current MD $x_k$;
@@ -828,6 +831,21 @@ $$
 - **Along an element:** every quantity is linear between its two nodes. The axial strain is $\varepsilon_e=(x_{e+1}-x_e)/(\xi_{e+1}-\xi_e)-1$.
 
 The Hermite form matches the captured positions and velocities at both ends of the step. The string's acceleration within a step is therefore linear in time, and it can jump from one step to the next.
+
+**Loads on the string in mode `TwoWay`** (`Hydraulics/Coupling/HydraulicToMechanical.cs`, derivation note D3). The effective tension $T_e=T_w+p_aA_o-p_iA_i$ is the model's tension. Its reference state is the mud at rest, pumps off, with both columns at the wellhead pressure; in this mode the static tension has no Poisson term, the pressure-induced lateral stiffness $k^p$ is zero, and the configured pump pressure does not enter the static profiles (the SPP is an output). Per lateral element $k$, between its nodes at their current MDs, the change of distributed load, positive downwards, is
+
+$$
+\Delta q_k L_k=-A_o\left(p_a(x_{k+1})-p_a(x_k)\right)+A_i\bar\rho_i g\,\Delta z_k-w^{R}_{f,k}\cos\bar\theta_k L_k+\tau_p\,\pi d_o L_k-\frac{d}{dt}\int_k\rho A_i w\,dx,
+$$
+
+- $p_a$ is the annulus pressure along the string, with the air pressure above the outlet and the hydrostatic column of the mud below the bottomhole node;
+- $w^R_{f,k}$ is the fluid part of the reference buoyant weight;
+- $\tau_p$ is the stress of the annular mud on the string surface: the inner-wall stress of the annulus friction law at the wall's own velocity, with the stage 7 correction, plus the drag of the tool joints, $K_d\rho u|u|/2$ per unit flow area spread over the body perimeter. The friction and joint losses inside the string need no term: the string and its mud form one system for $T_e$;
+- $w$ is the mud velocity relative to the pipe.
+
+Half of each element's load goes to each of its nodes, then to the axial nodes by the consistent nodal load. Point loads: the momentum inflow $\rho A_iw^2$ at the top of the hydraulic string, the jet reaction $-\dot m^2/(\rho A_{TFA})$ at the bit, the pump-off force $-\Delta p_{bit}A_{po}$ while on bottom (`Configuration.BitPumpOffArea`, 0 by default), and the change of the annulus load above the top node when it lies below the outlet. The strain law $EA\varepsilon=T_e-(1-2\nu)(p_aA_o-p_iA_i)$ enters through a Poisson force per axial element, $\Pi_e=k_e\sum_{k\in e}L_k/(E_kA_k)\,(1-2\nu)(\Delta p_aA_o-\Delta p_iA_i)$, the departures from the reference pressures. Above the top of the hydraulic string interior the pressure keeps the departure it has at that top. The mud inside the string adds to the axial lumped mass. The lateral fluid mass is unchanged.
+
+At the start, the string takes its axial equilibrium under the loads of the initial steady circulation (`Configuration.HydraulicInitialEquilibrium`), unless the bit would reach the hole bottom; the hydraulics is then rebuilt around the moved string.
 
 ## 5. Validation
 
@@ -858,7 +876,8 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `ColumnSeparationTests` | A closed pipe draining through a valve separates and conserves mass; mud free-falls in the string after the pumps stop and refills when they restart |
 | `AnnularCorrectionTests` | The eccentricity and rotation factors and the Taylor number equal the thesis values; the Taylor number uses the viscosity behind $Re'$; the eccentricity factor is within 2 % ($\kappa\le0.7$) and 6 % ($\kappa=0.9$) of the exact laminar Newtonian solution for $e\le0.95$; inputs outside the fitted ranges are reported |
 | `MovingStringTests` | A string at rest keeps its state and circulates like the static layout; running in displaces the closed volume of the string, with or without a float valve; a tripping cycle returns the pit; drilling appends grid points; a new stand lengthens the top; the check valve stops reverse flow; running in raises the bottom-hole pressure with a yield-stress mud and with a thin mud in circulation; the Robertson–Stiff and Quemada fits of a mud give the circulating pressure and surge of its Herschel–Bulkley fit; mode `OneWay` follows a new element added by the mechanics and leaves the mechanics unchanged |
-| `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; mode `TwoWay` is rejected |
+| `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; unknown coupling modes are rejected |
+| `TwoWayCouplingTests` | Mode `TwoWay` at rest stays close to mode `Off`; the loads vanish for the reference state; the effective tension under circulation matches an independent force balance on the raw parts (pressure on every shoulder, exact laminar shear, joint drag, interior weight, jet); the bit moves as the strain law with the Poisson term says; a pump start runs healthy and lowers the hookload; a back pressure pushes the string out of the well by $A_op_{wh}$; the pump pressure stays out of the static profiles; the hookload converges with the coupling step (explicit, slow) |
 
 **Not yet tested.**
 - **Mechanical dynamics.** The equations of motion have no tests of their own, beyond the discretisation: no natural frequencies, wave speeds, or torque and drag against a reference.

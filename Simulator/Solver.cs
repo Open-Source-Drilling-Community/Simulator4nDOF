@@ -37,6 +37,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
         // Transient hydraulic model; null in coupling mode Off. In mode Uncoupled it exchanges nothing with the
         // mechanics, which keep the static SimulatorFlow.
         private readonly HydraulicModel? hydraulicModel;
+        // Loads of the hydraulics on the string in coupling mode TwoWay (stage 8, note D3); null in the other modes
+        private readonly HydraulicToMechanical? hydraulicLoads;
         // [m] The bit is on bottom while it is less than this above the deepest point reached
         private readonly double bitOnBottomTolerance;
 
@@ -71,15 +73,63 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             // initial configuration (string, bit and hole depths, wellbore, fluid, first set point) and starts in
             // steady circulation. Output keeps a reference to it so that the service can log the hydraulic
             // scalars and profiles together with those of the mechanics.
-            // In mode OneWay the hydraulics also starts from the position and motion of the string at t = 0.
+            // In modes OneWay and TwoWay the hydraulics also starts from the position and motion of the string at t = 0.
             if (configuration.HydraulicCouplingMode != HydraulicCouplingMode.Off)
             {
-                MechanicalToHydraulic? start = configuration.HydraulicCouplingMode == HydraulicCouplingMode.OneWay
-                    ? MechanicalToHydraulic.Capture(state, simulationParameters, 0.0)
-                    : null;
-                hydraulicModel = new HydraulicModel(configuration, simulationParameters.Trajectory, simulationParameters.Wellbore, start);
+                hydraulicModel = BuildHydraulicModel(configuration);
+                if (configuration.HydraulicCouplingMode == HydraulicCouplingMode.TwoWay)
+                {
+                    hydraulicLoads = new HydraulicToMechanical(configuration.BitPumpOffArea);
+                    UpdateHydraulicLoads();
+                    // A run that starts circulating would start with a load step on the string: it starts instead in
+                    // the axial equilibrium under the loads of the initial state (note D3 section 4.7), unless the bit
+                    // is on bottom or would reach it. The hydraulics is then built again around the moved string.
+                    if (configuration.HydraulicInitialEquilibrium && StartInHydraulicEquilibrium())
+                    {
+                        hydraulicModel = BuildHydraulicModel(configuration);
+                        hydraulicLoads = new HydraulicToMechanical(configuration.BitPumpOffArea);
+                        UpdateHydraulicLoads();
+                    }
+                }
                 output.Hydraulics = hydraulicModel;
             }
+        }
+
+        /// <summary>The hydraulic model of the configuration, from the state of the mechanics now when it follows the string.</summary>
+        private HydraulicModel BuildHydraulicModel(in DataModel.Configuration configuration)
+        {
+            bool followsString = configuration.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay;
+            MechanicalToHydraulic? start = followsString ? MechanicalToHydraulic.Capture(state, parameters, 0.0) : null;
+            return new HydraulicModel(configuration, parameters.Trajectory, parameters.Wellbore, start);
+        }
+
+        /// <summary>Mode TwoWay: loads of the hydraulic state on the string in its current position, passed to the mechanics.</summary>
+        private void UpdateHydraulicLoads()
+        {
+            if (hydraulicModel == null || hydraulicLoads == null)
+                return;
+            hydraulicLoads.Update(hydraulicModel, state, parameters, state.BitOnBotton);
+            drillStringModel.SetHydraulicLoads(hydraulicLoads);
+        }
+
+        /// <summary>
+        /// Moves the string to its axial equilibrium under the current hydraulic loads, if the bit is off bottom and
+        /// stays off bottom.
+        /// </summary>
+        /// <returns>True when the string was moved.</returns>
+        private bool StartInHydraulicEquilibrium()
+        {
+            double holeDepth = Math.Max(state.HoleDepth, parameters.Input.InitialBitDepth);
+            if (parameters.Input.InitialBitDepth > holeDepth - bitOnBottomTolerance)
+                return false;
+            double[] displacement = drillStringModel.SolveAxialEquilibrium(state);
+            if (parameters.Input.InitialBitDepth + displacement[^1] > holeDepth - bitOnBottomTolerance || displacement.Any(d => !double.IsFinite(d)))
+            {
+                for (int j = 0; j < state.ZDisplacement.Count; j++)
+                    state.ZDisplacement[j] = 0.0;
+                return false;
+            }
+            return true;
         }
 
         /// <summary>The transient hydraulic model, or null in coupling mode Off.</summary>
@@ -134,9 +184,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             }
 
             // Hydraulics over [t, t + Δt] (section 3.6 of the integration plan): in mode Uncoupled before the
-            // mechanics, in mode OneWay after it, from the motion of the string over the step (note D2 section 6).
-            // Nothing is written to parameters.Flow in either mode.
-            bool oneWay = hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay;
+            // mechanics, in modes OneWay and TwoWay after it, from the motion of the string over the step (note D2
+            // section 6). Nothing is written to parameters.Flow in any mode. In mode TwoWay the mechanics takes the
+            // loads of the hydraulic state at t over the step: the coupling is explicit and staggered, the loads lag
+            // the motion by one outer step.
+            bool followsString = hydraulicModel?.FollowsString == true;
             double hydraulicTime = hydraulicModel?.Time ?? 0.0;
             if (hydraulicModel != null)
             {
@@ -145,12 +197,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 hydraulicModel.SetBoundaryConditions(setPoints.FlowRate, setPoints.SurfaceBackPressure);
                 // One outer step in CFL-limited sub-steps; a hydraulic failure stops the hydraulics only and is
                 // reported by hydraulicModel.FailureMessage
-                if (!oneWay)
+                if (!followsString)
                     hydraulicModel.Advance(parameters.OuterLoopTimeStep);
             }
+            // Mode TwoWay: the loads of the hydraulic state at t, on the string where it is now
+            UpdateHydraulicLoads();
             InnerStep();
-            // Mode OneWay: the hydraulics follows the string from its state at t to its state at t + Δt
-            if (oneWay && output.SimulationHealthy)
+            // Modes OneWay and TwoWay: the hydraulics follows the string from its state at t to its state at t + Δt
+            if (followsString && output.SimulationHealthy)
                 hydraulicModel!.Advance(MechanicalToHydraulic.Capture(state, parameters, hydraulicTime + parameters.OuterLoopTimeStep));
             output.UpdateSSI(state.Step * parameters.OuterLoopTimeStep);
             state.Step += 1;
@@ -246,9 +300,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
             parameters.Wellbore.UpdateWellbore(parameters.Drillstring);
             // The model arrays depend on the discretization and on the flow properties
             drillStringModel = new LumpedElementModel(in parameters, in bitRockModel);
-            // Mode OneWay: the hydraulics lengthens the top of the string and takes the mud of the new stand from
-            // the pit (stage 6 step 4)
-            if (hydraulicModel?.CouplingMode == HydraulicCouplingMode.OneWay)
+            // Modes OneWay and TwoWay: the hydraulics lengthens the top of the string and takes the mud of the new
+            // stand from the pit (stage 6 step 4)
+            if (hydraulicModel?.FollowsString == true)
                 hydraulicModel.AddStringElement(MechanicalToHydraulic.Capture(state, parameters, hydraulicModel.Time), addedLength);
         }
     }

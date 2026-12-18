@@ -51,9 +51,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 // data, a linear field from the fluid temperature at the surface with the default gradient
                 Thermal = FrozenGeothermalTemperature.FromGeothermalProperties(configuration.GeothermalProperties, configuration.FluidTemperature),
                 // Eccentricity and rotation factors on the annular friction (stage 7). Their inputs, the position and
-                // the rotation of the string, come from the mechanics in mode OneWay only: the other modes keep the
-                // friction of a centred, non-rotating string, bit for bit
-                AnnularCorrection = configuration.HydraulicCouplingMode == HydraulicCouplingMode.OneWay
+                // the rotation of the string, come from the mechanics in modes OneWay and TwoWay only: the other modes
+                // keep the friction of a centred, non-rotating string, bit for bit
+                AnnularCorrection = configuration.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay
                     && configuration.HydraulicAnnularCorrection == HydraulicAnnularCorrection.EccentricityAndRotation
                     ? new EccentricityRotationCorrection()
                     : NoAnnularCorrection.Instance

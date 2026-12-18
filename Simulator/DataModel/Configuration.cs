@@ -88,7 +88,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
 
         // Transient hydraulic model (Simulator/Hydraulics): Off; Uncoupled with the geometry of the initial
         // configuration and no exchange with the mechanics; OneWay, where the hydraulics follows the motion of the
-        // string (stage 6 of the integration plan). TwoWay comes with later stages.
+        // string (stage 6 of the integration plan); TwoWay, where the pressures, densities and wall stresses of the
+        // hydraulics also load the string (stage 8, note D3).
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
         // A float valve (check valve) above the bit nozzles, which stops mud from flowing back into the string,
         // for example while the string is run in. Not in the service API yet.
@@ -101,11 +102,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public double HydraulicPumpRampTime = 5;                     // [s] time for the pump rate to move between set points
         // C_d of the orifice law of the bit nozzles, ṁ = C_d·A·√(2ρ·Δp) with A the total flow area.
         public double BitNozzleDischargeCoefficient = 0.95;          // [-]
+        // Mode TwoWay: on bottom, the jets raise the pressure under the bit face, which pushes the bit off bottom with
+        // Δp_bit·A_po (note D3 section 2.3). A_po comes from the bit manufacturer; 0 leaves the force out. Not in the
+        // service API yet.
+        public double BitPumpOffArea = 0;                            // [m2] pump-off area of the bit
+        // Mode TwoWay: start in the axial equilibrium under the hydraulic loads of the initial state, when the bit is
+        // off bottom (note D3 section 4.7). Not in the service API yet.
+        public bool HydraulicInitialEquilibrium = true;
         // Newtonian with HydraulicViscosity; every other law is fitted to DrillingFluidDescription.FlowCurve.
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
         // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
-        // of the string, so they act in mode OneWay only; the factory selects no correction in the other modes.
+        // of the string, so they act in modes OneWay and TwoWay only; the factory selects no correction in the other modes.
         public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model
         // starts in steady circulation at this rate and back pressure. Later set points reach it through

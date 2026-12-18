@@ -2,6 +2,7 @@ using MathNet.Numerics.LinearAlgebra;
 using NORCE.Drilling.Simulator4nDOF.Simulator.BitRockModels;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
 {
@@ -256,6 +257,33 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
         private double[] frictionTorqueNodal;
         #endregion
 
+        #region Hydraulic loads (coupling mode TwoWay, stage 8)
+        /// <summary>
+        /// True when the static profiles are those of the reference state of note D3 (coupling mode TwoWay): the
+        /// static tension takes no Poisson term and there is no pressure-induced lateral stiffness. The hydraulic
+        /// model gives the departures from that state through <see cref="SetHydraulicLoads"/>.
+        /// </summary>
+        private readonly bool hydraulicReference;
+        /// <summary>
+        /// Π_e, the change of the Poisson term of the effective tension of each axial-torsional element [N]; zero
+        /// without hydraulic loads
+        /// </summary>
+        private double[] elementPoisson;
+        /// <summary>
+        /// Hydraulic force on each axial-torsional node, positive downwards: the consistent nodal loads of the fluid
+        /// plus the jump of the Poisson term, Π_j − Π_j−1 [N]
+        /// </summary>
+        private double[] hydraulicNodalForce;
+        /// <summary>
+        /// Mass of the fluid inside the string carried by each axial-torsional node [kg]
+        /// </summary>
+        private double[] axialFluidMass;
+        /// <summary>
+        /// Change of the buoyant weight of each lateral element from the reference state, for the pre-stress [N/m]
+        /// </summary>
+        private double[] lateralWeightChange;
+        #endregion
+
         #region Eigenvalue problem matrices
         /// <summary>
         /// inv(K)·M for the axial direction, with node 0 clamped (size numberOfAxialNodes − 1)
@@ -300,6 +328,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             this.bitRockModel = bitRockModel;
             bitInternalForces = new BitInternalForces();
             drillString = parameters.Drillstring;
+            hydraulicReference = parameters.Flow.HydraulicReference;
             numberOfLateralNodes = parameters.NumberOfNodes;
             numberOfAxialNodes = parameters.NumberOfAxialNodes;
             int numberOfLateralElements = parameters.NumberOfElements;
@@ -355,7 +384,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 double lateralStiffness = LateralBendingStiffness(parameters.Drillstring.ElementYoungModuli[i], parameters.Drillstring.ElementSecondMomentOfArea[i],
                             parameters.Drillstring.ElementLength[i]);
                 lateralGeometricStiffnessCoefficient[i] = lateralAxialInducedStiffness;
-                lateralPressureInducedStiffness[i] = (lateralExternalPressureStiffness - lateralInternalPressureStiffness) * lateralAxialInducedStiffness;
+                // With the reference state of note D3 (mode TwoWay) the geometric stiffness takes the effective tension
+                // alone, which already holds the pressures (D3 section 4.4)
+                lateralPressureInducedStiffness[i] = hydraulicReference ? 0.0
+                    : (lateralExternalPressureStiffness - lateralInternalPressureStiffness) * lateralAxialInducedStiffness;
                 lateralStiffnessLeft[i + 1] = - lateralStiffness;
                 lateralStiffnessMid[i] += lateralStiffness;
                 lateralStiffnessMid[i + 1] += lateralStiffness;
@@ -435,6 +467,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             trialAxialAcceleration = new double[numberOfAxialNodes];
             axialFrictionNodal = new double[numberOfAxialNodes];
             frictionTorqueNodal = new double[numberOfAxialNodes];
+            elementPoisson = new double[numberOfAxialElements];
+            hydraulicNodalForce = new double[numberOfAxialNodes];
+            axialFluidMass = new double[numberOfAxialNodes];
+            lateralWeightChange = new double[numberOfLateralElements];
             // inv(K)·M matrices for the eigenvalue problem
             axialInverseStiffnessTimesMass = CalculateAxialInverseStiffnessTimesMass();
             torsionalInverseStiffnessTimesMass = CalculateTorsionalInverseStiffnessTimesMass();
@@ -451,6 +487,76 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
         /// <returns>The bending stiffness of the element [N/m].</returns>
         public static double LateralBendingStiffness(double youngModulus, double secondMomentOfArea, double length) =>
             Math.PI * Math.PI * Math.PI * Math.PI * youngModulus * secondMomentOfArea / (2.0 * length * length * length);
+        /// <summary>
+        /// Takes the loads of the transient hydraulics for the next outer step (coupling mode TwoWay, note D3 section
+        /// 4.2): the consistent nodal loads of the fluid, the Poisson term of each axial-torsional element, the mass of
+        /// the fluid inside the string and the change of the buoyant weight. Null removes them.
+        /// </summary>
+        /// <param name="loads">Loads computed for this discretisation, or null.</param>
+        public void SetHydraulicLoads(HydraulicToMechanical? loads)
+        {
+            if (loads == null)
+            {
+                Array.Clear(elementPoisson);
+                Array.Clear(hydraulicNodalForce);
+                Array.Clear(axialFluidMass);
+                Array.Clear(lateralWeightChange);
+                return;
+            }
+            if (loads.ElementPoisson.Length != elementPoisson.Length || loads.AxialNodalLoad.Length != numberOfAxialNodes
+                || loads.LateralWeightChange.Length != lateralWeightChange.Length)
+                throw new ArgumentException("The hydraulic loads were computed for another discretisation of the string.", nameof(loads));
+            Array.Copy(loads.ElementPoisson, elementPoisson, elementPoisson.Length);
+            Array.Copy(loads.AxialFluidMass, axialFluidMass, numberOfAxialNodes);
+            Array.Copy(loads.LateralWeightChange, lateralWeightChange, lateralWeightChange.Length);
+            // The Poisson term acts like an initial strain: element e pulls its top node down by Π_e and its bottom
+            // node up by Π_e, as its elastic tension does
+            for (int j = 0; j < numberOfAxialNodes; j++)
+            {
+                double below = j < elementPoisson.Length ? elementPoisson[j] : 0.0;
+                double above = j > 0 ? elementPoisson[j - 1] : 0.0;
+                hydraulicNodalForce[j] = loads.AxialNodalLoad[j] + below - above;
+            }
+        }
+        /// <summary>
+        /// Moves the string to its axial equilibrium under the hydraulic loads, with the top drive held where it is and
+        /// the bit free: K·d = F, one tridiagonal solve (note D3 section 4.7). The static tension already balances the
+        /// weight at d = 0, so only the hydraulic loads move the string. The velocities are left as they are.
+        /// </summary>
+        /// <param name="state">State of the mechanics; its axial displacements are replaced.</param>
+        /// <returns>The axial displacement of each axial-torsional node [m].</returns>
+        public double[] SolveAxialEquilibrium(State state)
+        {
+            int n = numberOfAxialNodes;
+            var lower = new double[n];
+            var diagonal = new double[n];
+            var upper = new double[n];
+            var rhs = new double[n];
+            for (int j = 0; j < n; j++)
+            {
+                lower[j] = axialStiffnessLeft[j];
+                diagonal[j] = axialStiffnessMid[j];
+                upper[j] = axialStiffnessRight[j];
+                rhs[j] = hydraulicNodalForce[j];
+            }
+            // The top node hangs from the top drive through a spring of the stiffness of the first element
+            diagonal[0] += axialStiffnessMid[0];
+            rhs[0] += axialStiffnessMid[0] * state.TopDrive.RelativeAxialPosition;
+            // Thomas algorithm
+            for (int j = 1; j < n; j++)
+            {
+                double factor = lower[j] / diagonal[j - 1];
+                diagonal[j] -= factor * upper[j - 1];
+                rhs[j] -= factor * rhs[j - 1];
+            }
+            var displacement = new double[n];
+            displacement[n - 1] = rhs[n - 1] / diagonal[n - 1];
+            for (int j = n - 2; j >= 0; j--)
+                displacement[j] = (rhs[j] - upper[j] * displacement[j + 1]) / diagonal[j];
+            for (int j = 0; j < n; j++)
+                state.ZDisplacement[j] = displacement[j];
+            return displacement;
+        }
         /// <summary>
         /// Computes the bending moments at each interior node using the half-sine mode-shape
         /// hypothesis: <c>M = E·I·(d²u/dz²)</c>, where the curvature is approximated as
@@ -518,6 +624,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 innerArea = parameters.Drillstring.ElementInnerArea[offPhaseIndex];
                 outerArea = parameters.Drillstring.ElementOuterArea[offPhaseIndex];
                 staticTension[i] = tensionIntegral[i];
+                // The reference state of mode TwoWay has no pressure beyond its hydrostatic part, so no Poisson term:
+                // the hydraulic model gives it through the elements' Π (note D3 section 4.1)
+                if (hydraulicReference)
+                    continue;
                 staticTension[i] += (1 - 2 * parameters.Drillstring.PoissonRatio) *
                             (
                                 outerArea * (parameters.Flow.AnnulusPressure[i] - parameters.Flow.HydrostaticAnnulusPressure[i])
@@ -593,7 +703,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 else
                 {
                     double elementLength = parameters.Drillstring.ElementLength[i - 1];
-                    double elementWeight = parameters.Flow.BuoyantWeightPerLength[i - 1];
+                    double elementWeight = parameters.Flow.BuoyantWeightPerLength[i - 1] + lateralWeightChange[i - 1];
                     preStressNormalForce[i] = 0.5 * (oldNormalForce + normalForce
                                                      + elementWeight * (parameters.Trajectory.nz[i - 1] + parameters.Trajectory.nz[i])) * elementLength;
                     preStressBinormalForce[i] = 0.5 * (oldBinormalForce + binormalForce
@@ -606,9 +716,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
         }
         /// <summary>
         /// Recovers the elastic tension and torque at the axial-torsional nodes. With first order
-        /// elements, they are constant inside each element: <c>T_e = EA/L·(z_{e+1} − z_e)</c> and
-        /// <c>τ_e = GJ/L·(φ_e − φ_{e+1})</c>. Interior nodes take the average of the two adjacent
-        /// elements, and the top and bit nodes take the value of their only element.
+        /// elements, they are constant inside each element: <c>T_e = EA/L·(z_{e+1} − z_e) + Π_e</c> and
+        /// <c>τ_e = GJ/L·(φ_e − φ_{e+1})</c>, with Π_e the Poisson term of the hydraulic loads (zero without
+        /// them). Interior nodes take the average of the two adjacent elements, and the top and bit nodes take the
+        /// value of their only element.
         /// </summary>
         /// <param name="state">Current simulation state providing axial and angular displacements.</param>
         private void RecoverNodalElasticForces(State state)
@@ -618,7 +729,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
             double previousTorque = 0;
             for (int e = 0; e < numberOfAxialElements; e++)
             {
-                double elementTension = axialElementStiffness[e] * (state.ZDisplacement[e + 1] - state.ZDisplacement[e]);
+                double elementTension = axialElementStiffness[e] * (state.ZDisplacement[e + 1] - state.ZDisplacement[e]) + elementPoisson[e];
                 double elementTorque = torsionalElementStiffness[e] * (state.AngularDisplacement[e] - state.AngularDisplacement[e + 1]);
                 if (e == 0)
                 {
@@ -819,7 +930,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 axialStiffnessDampingForce[j] = CalculateStiffnessProportionalDamping(stiffnessProportionalAxial, axialStiffnessLeft, axialStiffnessMid, axialStiffnessRight, state.ZVelocity, j);
                 torsionalStiffnessDampingTorque[j] = CalculateStiffnessProportionalDamping(stiffnessProportionalTorsional, torsionalStiffnessLeft, torsionalStiffnessMid, torsionalStiffnessRight, state.AngularVelocity, j);
                 // Axial acceleration without friction, used for the static friction check at the lateral nodes
-                trialAxialAcceleration[j] = (axialElasticForce[j] - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j]) / axialLumpedMass[j];
+                trialAxialAcceleration[j] = (axialElasticForce[j] - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + hydraulicNodalForce[j])
+                                            / (axialLumpedMass[j] + axialFluidMass[j]);
             }
             RecoverNodalElasticForces(state);
             // Coupling between the top drive and the first node: elastic and stiffness-proportional damping parts
@@ -1119,7 +1231,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                     bitInternalForces.ElasticAxialForce = elasticForceZ;
                     bitInternalForces.ElasticTorque = elasticForcePhi;
                     // Net axial force of the string on the bit node, which the rock holds while the bit is not cutting
-                    bitInternalForces.AxialForceSum = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j];
+                    bitInternalForces.AxialForceSum = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j]
+                                                      + hydraulicNodalForce[j];
                     //  Calculate interaction forces on bit based on selected bit-rock model
                     // and update the state accordingly
                     bitRockModel.CalculateInteractionForce(state, in parameters, in bitInternalForces);
@@ -1139,9 +1252,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                     : 0;
                 // The weight on bit, the axial reaction of the rock, acts on the bit node only
                 double weightOnBit = (j == numberOfAxialNodes - 1) ? state.WeightOnBit : 0.0;
-                double sumForcesZ = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j] + boundaryAxial - weightOnBit;
+                // The hydraulic force (mode TwoWay) holds the loads of the fluid and the Poisson term; the fluid inside
+                // the string moves with it and adds its mass
+                double sumForcesZ = elasticForceZ - massProportionalDampingAxial[j] * state.ZVelocity[j] + axialStiffnessDampingForce[j] + axialFrictionNodal[j] + boundaryAxial - weightOnBit
+                                  + hydraulicNodalForce[j];
                 state.AngularAcceleration[j] = sumTorque / torsionalLumpedInertia[j];
-                state.ZAcceleration[j] = sumForcesZ / axialLumpedMass[j];
+                state.ZAcceleration[j] = sumForcesZ / (axialLumpedMass[j] + axialFluidMass[j]);
                 if (double.IsNaN(state.ZAcceleration[j]) || double.IsNaN(state.AngularAcceleration[j]))
                 {
                     Console.WriteLine("NaN detected in axial-torsional calculations at node " + j.ToString() +

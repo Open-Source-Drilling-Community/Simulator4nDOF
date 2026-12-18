@@ -154,10 +154,10 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void CouplingModesOfLaterStagesAreRejected()
+        public void UnknownCouplingModesAreRejected()
         {
-            // OneWay comes with stage 6; TwoWay is still to come
-            Configuration configuration = HydraulicFixtures.Configuration(HydraulicCouplingMode.TwoWay);
+            // Off, Uncoupled, OneWay (stage 6) and TwoWay (stage 8) are the modes; any other value is refused
+            Configuration configuration = HydraulicFixtures.Configuration((HydraulicCouplingMode)99);
             var parameters = new SimulationParameters(configuration);
             Assert.Throws<NotSupportedException>(() => new Solver(parameters, in configuration));
         }

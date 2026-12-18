@@ -122,6 +122,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
         /// <summary>Pump pressure used as the drill-string boundary condition at surface [Pa].</summary>
         private readonly double pumpPressure;
 
+        /// <summary>
+        /// True in hydraulic coupling mode TwoWay (stage 8, note D3 section 4.1): the profiles are those of the
+        /// reference state, the fluid at rest with both columns at the wellhead pressure at the datum, without the
+        /// pump pressure. The transient hydraulic model then gives the departures from this state to the mechanics as
+        /// loads, and the static tension built on these profiles takes no Poisson term.
+        /// </summary>
+        public bool HydraulicReference { get; }
+
         /// <summary>Geothermal properties (depth–temperature profile); null when not configured.</summary>
         private readonly GeothermalProperties? geothermalProperties;
 
@@ -148,7 +156,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel.ParametersModel
             drillingFluidDescription = configuration.DrillingFluidDescription;
             wellheadPressure = configuration.WellheadPressure;
             useBuoyancyFactor = configuration.UseBuoyancyFactor;
-            pumpPressure = configuration.PumpPressure;
+            // Mode TwoWay ignores the configured pump pressure (ContextualData.SurfacePipePressure): the SPP is an
+            // output of the hydraulic model, and the static profiles are those of the reference state (stage 8 step 5)
+            HydraulicReference = configuration.HydraulicCouplingMode == NORCE.Drilling.Simulator4nDOF.Model.HydraulicCouplingMode.TwoWay;
+            pumpPressure = HydraulicReference ? configuration.WellheadPressure : configuration.PumpPressure;
             geothermalProperties = configuration.GeothermalProperties;
             referenceTemperature = drillingFluidDescription.ReferenceTemperature.GaussianValue.Mean;
 
