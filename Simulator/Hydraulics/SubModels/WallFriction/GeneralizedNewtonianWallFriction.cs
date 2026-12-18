@@ -13,16 +13,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// <list type="bullet">
     ///   <item><b>Laminar:</b> the Rabinowitsch–Mooney relation in a pipe and its narrow-slot analogue in an annulus
     ///   (gap (D_o − D_i)/2), tabulated once per law against the nominal wall shear rate.</item>
-    ///   <item><b>Turbulent:</b> Metzner–Reed Reynolds number, Guillot limits ReL = 3250 − 1150n′ and ReT = 4150 − 1150n′, and the
-    ///   Dodge–Metzner friction factor with Reed–Pilehvari roughness and n′ ≥ 0.2.</item>
-    ///   <item><b>Transition:</b> the laminar gradient plus a Reynolds-weighted share of the turbulent excess, so the stress is
-    ///   continuous and never below the laminar one.</item>
+    ///   <item><b>Transitional and turbulent:</b> the package's method <see cref="Method"/>. By default, that of Reed and
+    ///   Pilehvari (1993) (<see cref="ConduitFrictionMethod.ReedPilehvari"/>): Re′ = 8ρv²/τ_w with τ_w the laminar wall stress, in pipes and
+    ///   annuli alike, which treats an annulus as a pipe of the effective diameter D_eff = D_h·2n′/(2n′ + 1); the Dodge–Metzner
+    ///   factor with Reed–Pilehvari roughness ε/D_eff and n′ ≥ 0.1; and the Churchill blend of the laminar, transitional and
+    ///   turbulent factors, which starts to leave the laminar one at f·Re′ = 16.1. The stress is continuous and never below the
+    ///   laminar one. The faster <see cref="ConduitFrictionMethod.HydraulicDiameter"/>, used up to Rheology 1.2.0, takes the
+    ///   Metzner–Reed Re′ (8ρv²/τ_w in a pipe, 12ρv²/τ_w in a slot), the roughness on D_h, and a share of the turbulent excess
+    ///   that is linear in Re′ between the Guillot limits 3250 − 1150n′ and 4150 − 1150n′.</item>
     ///   <item><b>Moving walls of an annulus:</b> the friction is first evaluated at the velocity relative to V_c = V_o + k·(V_i − V_o),
     ///   with k the <see cref="LaminarClingingConstant"/> of the annulus, and both walls carry the mean wall stress τ = (D_h/4)·dp/ds. Laminar flow keeps that stress τ_c,
     ///   which is exact for a Newtonian fluid but for the slot approximation, and an approximation for other fluids.
-    ///   Outside laminar flow each wall gets (1 − w)·τ_c + w·τ(u − V_wall), with w the <see cref="TurbulenceWeight"/> of
-    ///   the flow relative to V_c and τ(u − V_wall) the stress at the velocity relative to that wall. Walls moving at the
-    ///   same velocity give the stress at the velocity relative to them.</item>
+    ///   Outside laminar flow each wall gets (1 − w_s)·τ_c + w_s·τ(u − V_wall), with τ(u − V_wall) the stress at the velocity
+    ///   relative to that wall and w_s = (w − w₀)/(1 − w₀), w the turbulence weight of the flow relative to V_c and w₀ the
+    ///   weight at the start of the transition (<see cref="MovingWallWeightThreshold"/>; 0 with
+    ///   <see cref="ConduitFrictionMethod.HydraulicDiameter"/>, whose weight is 0 in laminar flow). The weight of the Churchill blend is
+    ///   already above 0 in laminar flow, where the friction is at most 0.6 % above the laminar one; below w₀ both walls keep
+    ///   τ_c, which saves two evaluations per call there, and w_s keeps the stresses continuous. Walls moving at the same
+    ///   velocity give the stress at the velocity relative to them.</item>
     ///   <item><b>Fits at several (p, T) (D8):</b> for a <see cref="FitInterpolatedRheology"/> the stress is computed with each
     ///   neighbouring fit at the same velocity, and interpolated.</item>
     ///   <item><b>Yield stress (D7):</b> the law's stress tends to τ_y as the relative velocity tends to zero, a jump the
@@ -35,10 +43,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// A <see cref="NewtonianRheology"/> is accepted as the Newtonian law; other rheologies must be a <see cref="LawRheology"/>
     /// or a <see cref="FitInterpolatedRheology"/>.
     /// <para>
-    /// The stresses report the Metzner–Reed Re′, n′, the Guillot weight of the turbulent law and μ′ = ρ·|u − V_c|·D_h/Re′ at
-    /// the velocity relative to V_c (the regularisation velocity near rest), for the corrections of an annulus
-    /// (stage 7). Between fits they are interpolated as the stress is, and only when the context requests them or the
-    /// moving walls need the weight.
+    /// The stresses report Re′, n′, the turbulence weight w = 1 − (f_L/f)¹² (the turbulent share of the Churchill blend) and the
+    /// apparent viscosity at the wall of Reed and Pilehvari, μ′ = τ_w/(8·|u − V_c|/D_eff) = ρ·|u − V_c|·D_eff/Re′ (with
+    /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/>: the linear weight and μ′ = ρ·|u − V_c|·D_h/Re′), at the
+    /// velocity relative to V_c (the regularisation velocity near rest), for the corrections of an annulus (stage 7). Between
+    /// fits Re′ and n′ are interpolated as the stress is, and the weight is taken from them on a smooth wall
+    /// (<see cref="TurbulenceWeight"/>); only when the context requests them or the moving walls need the weight.
     /// </para>
     /// </remarks>
     public sealed class GeneralizedNewtonianWallFriction : IWallFrictionModel
@@ -65,6 +75,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         }
 
         private readonly double regularizationVelocity = DefaultRegularizationVelocity;
+
+        /// <summary>
+        /// Method of the transitional and turbulent friction: <see cref="ConduitFrictionMethod.ReedPilehvari"/> or
+        /// <see cref="ConduitFrictionMethod.HydraulicDiameter"/>; <see cref="WallFrictionMethod.Default"/> unless set.
+        /// </summary>
+        public ConduitFrictionMethod Method
+        {
+            get => method;
+            init => method = WallFrictionMethod.Validate(value, nameof(Method));
+        }
+
+        private readonly ConduitFrictionMethod method = WallFrictionMethod.Default;
+
+        /// <summary>
+        /// Turbulence weight w₀ up to which the walls of a sheared annulus share the stress τ_c of the flow relative to V_c:
+        /// the weight 1 − (16/16.1)¹² ≈ 0.072 at the start of the transition of Reed and Pilehvari, f·Re′ = 16.1, so the walls
+        /// share τ_c exactly while the package reports laminar flow. Used with <see cref="ConduitFrictionMethod.ReedPilehvari"/>.
+        /// </summary>
+        public static readonly double MovingWallWeightThreshold = 1.0 - Math.Pow(16.0 / PackageFriction.ReedPilehvariTransitionStart, 12);
 
         /// <inheritdoc/>
         public WallShearStresses Evaluate(in WallFrictionContext context)
@@ -96,7 +125,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
             double stress;
             FlowRegime regime;
             // Flow parameters for the corrections of an annulus (stage 7): Re′ and n′ of the laminar flow curve
-            double reynolds, index;
+            double reynolds, index, weight;
             if (context.Rheology is FitInterpolatedRheology interpolated)
             {
                 stress = Stress(interpolated, input);
@@ -110,35 +139,43 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 {
                     reynolds = interpolated.Interpolate(input, static (flow, rheology) => LaminarReynoldsNumber(rheology, flow));
                     index = interpolated.Interpolate(input, static (flow, rheology) => rheology.FlowCurve(flow.Conduit.Shape).FlowBehaviourIndex(Math.Abs(flow.Conduit.NominalShearRate(flow.Velocity))));
+                    weight = TurbulenceWeight(reynolds, index, method);
                 }
                 else
                 {
                     reynolds = 0.0;
                     index = 1.0;
+                    weight = 0.0;
                 }
             }
             else
             {
-                (stress, regime, reynolds, index) = Unpack(Flow(Law(context.Rheology), input));
+                (stress, regime, reynolds, index, weight) = Unpack(Flow(Law(context.Rheology), input));
             }
             stress *= scale;
-            double weight = TurbulenceWeight(reynolds, index);
+            double threshold = method == ConduitFrictionMethod.ReedPilehvari ? MovingWallWeightThreshold : 0.0;
+            double wallWeight = weight > threshold ? (weight - threshold) / (1.0 - threshold) : 0.0;
 
             // Outside laminar flow each wall of a sheared annulus drags the fluid at its own relative velocity. The core
             // weights the two stresses with the wetted perimeters
             double innerStress = annulus ? stress : 0.0, outerStress = stress;
-            if (sheared && weight > 0.0)
+            if (sheared && wallWeight > 0.0)
             {
-                innerStress = (1.0 - weight) * stress + weight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.InnerWallVelocity, roughness);
-                outerStress = (1.0 - weight) * stress + weight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.OuterWallVelocity, roughness);
+                innerStress = (1.0 - wallWeight) * stress + wallWeight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.InnerWallVelocity, roughness);
+                outerStress = (1.0 - wallWeight) * stress + wallWeight * StressAt(context.Rheology, conduit, context.Density, context.BulkVelocity - context.OuterWallVelocity, roughness);
             }
             return new WallShearStresses(innerStress, outerStress, regime)
             {
                 ReynoldsNumber = reynolds,
                 FlowBehaviourIndex = index,
                 TurbulenceWeight = weight,
-                // μ′ = ρ·|v|·D_h/Re′ at the velocity relative to V_c
-                ApparentViscosity = reynolds > 0.0 ? context.Density * Math.Abs(input.Velocity) * conduit.HydraulicDiameter / reynolds : 0.0
+                // μ′ = τ_w/(8·|v|/D_eff) = ρ·|v|·D_eff/Re′ at the velocity relative to V_c (D_h in place of D_eff with the
+                // hydraulic-diameter method)
+                ApparentViscosity = reynolds > 0.0
+                    ? context.Density * Math.Abs(input.Velocity) / reynolds * (method == ConduitFrictionMethod.ReedPilehvari
+                        ? PackageFriction.EffectiveDiameter(conduit.Shape, conduit.HydraulicDiameter, index)
+                        : conduit.HydraulicDiameter)
+                    : 0.0
             };
         }
 
@@ -157,30 +194,48 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         }
 
         /// <summary>
-        /// Share of the turbulent law in the friction of the package: 0 up to the Guillot limit Re_L = 3250 − 1150n′, 1 from
-        /// Re_T = 4150 − 1150n′, linear in Re′ in between, as the package blends the gradients; 0 for n′ ≥ 2, which the
-        /// package treats as laminar.
+        /// Share of the turbulent friction, the <see cref="ConduitFlow.TurbulenceWeight"/> of the package on a smooth wall; 0 for
+        /// n′ ≥ 2, which the package treats as laminar. <see cref="ConduitFrictionMethod.ReedPilehvari"/>: the turbulent share of
+        /// the Churchill blend, w = 1 − (f_L/f)¹² with f_L = 16/Re′ and f the Fanning factor of the package, 0 in laminar flow,
+        /// rising steeply in the transition, and 1 in turbulent flow. <see cref="ConduitFrictionMethod.HydraulicDiameter"/>: 0 up
+        /// to the Guillot limit Re_L = 3250 − 1150n′, 1 from Re_T = 4150 − 1150n′, linear in Re′ in between.
         /// </summary>
-        public static double TurbulenceWeight(double reynoldsNumber, double flowBehaviourIndex)
+        public static double TurbulenceWeight(double reynoldsNumber, double flowBehaviourIndex, ConduitFrictionMethod method)
         {
-            if (!(reynoldsNumber > 0.0) || !(flowBehaviourIndex < 2.0))
+            if (!(reynoldsNumber > 0.0) || double.IsInfinity(reynoldsNumber) || !(flowBehaviourIndex > 0.0) || !(flowBehaviourIndex < 2.0))
                 return 0.0;
-            double laminar = PackageFriction.ReynoldsNumberLimitLaminar(flowBehaviourIndex);
-            double turbulent = PackageFriction.ReynoldsNumberLimitTurbulent(flowBehaviourIndex);
-            return Math.Clamp((reynoldsNumber - laminar) / (turbulent - laminar), 0.0, 1.0);
+            if (method == ConduitFrictionMethod.HydraulicDiameter)
+            {
+                double laminarLimit = PackageFriction.ReynoldsNumberLimitLaminar(flowBehaviourIndex);
+                double turbulentLimit = PackageFriction.ReynoldsNumberLimitTurbulent(flowBehaviourIndex);
+                return Math.Clamp((reynoldsNumber - laminarLimit) / (turbulentLimit - laminarLimit), 0.0, 1.0);
+            }
+            double laminar = 16.0 / reynoldsNumber;
+            double factor = 0.25 * PackageFriction.ReedPilehvariDarcyFrictionFactor(reynoldsNumber, flowBehaviourIndex);
+            if (!(factor > laminar))
+                return 0.0;
+            double share = laminar / factor;
+            share *= share;
+            share *= share * share;
+            return 1.0 - share * share;
         }
 
-        /// <summary>Metzner–Reed Reynolds number of a fit, from its laminar wall shear stress at the nominal wall shear rate.</summary>
+        /// <summary>
+        /// Reynolds number of a fit from its laminar wall shear stress at the nominal wall shear rate: 8ρv²/τ_w of Reed and
+        /// Pilehvari, or the Metzner–Reed number of the hydraulic-diameter method (12ρv²/τ_w in a slot).
+        /// </summary>
         private static double LaminarReynoldsNumber(LawRheology rheology, FlowInput input)
         {
             if (input.Velocity == 0.0)
                 return 0.0;
             double laminarStress = rheology.FlowCurve(input.Conduit.Shape).WallShearStress(Math.Abs(input.Conduit.NominalShearRate(input.Velocity)));
-            double reynolds = PackageFriction.MetznerReedReynoldsNumber(input.Conduit.Shape, input.Density, Math.Abs(input.Velocity), laminarStress);
+            double reynolds = input.Method == ConduitFrictionMethod.ReedPilehvari
+                ? PackageFriction.ReedPilehvariReynoldsNumber(input.Density, Math.Abs(input.Velocity), laminarStress)
+                : PackageFriction.MetznerReedReynoldsNumber(input.Conduit.Shape, input.Density, Math.Abs(input.Velocity), laminarStress);
             return double.IsFinite(reynolds) && reynolds > 0.0 ? reynolds : 0.0;
         }
 
-        private readonly record struct FlowInput(Conduit Conduit, double Density, double Velocity, double Roughness);
+        private readonly record struct FlowInput(Conduit Conduit, double Density, double Velocity, double Roughness, ConduitFrictionMethod Method);
 
         /// <summary>
         /// The flow to evaluate for a relative velocity, and the factor on its stress: below the regularisation velocity, the
@@ -194,7 +249,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 scale = Math.Abs(velocity) / regularizationVelocity;
                 velocity = velocity < 0.0 ? -regularizationVelocity : regularizationVelocity;
             }
-            return (new FlowInput(conduit, density, velocity, roughness), scale);
+            return (new FlowInput(conduit, density, velocity, roughness, method), scale);
         }
 
         /// <summary>Regularised wall shear stress at a relative velocity.</summary>
@@ -218,11 +273,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         };
 
         private static ConduitFlow Flow(LawRheology rheology, FlowInput input) =>
-            PackageFriction.Evaluate(rheology.FlowCurve(input.Conduit.Shape), input.Conduit, input.Density, input.Velocity, input.Roughness);
+            PackageFriction.Evaluate(rheology.FlowCurve(input.Conduit.Shape), input.Conduit, input.Density, input.Velocity, input.Roughness,
+                input.Method);
 
-        private static (double, FlowRegime, double, double) Unpack(ConduitFlow flow) =>
+        private static (double, FlowRegime, double, double, double) Unpack(ConduitFlow flow) =>
             (flow.WallShearStress, Regime(flow.Regime), double.IsFinite(flow.ReynoldsNumber) && flow.ReynoldsNumber > 0.0 ? flow.ReynoldsNumber : 0.0,
-             double.IsFinite(flow.FlowBehaviourIndex) && flow.FlowBehaviourIndex > 0.0 ? flow.FlowBehaviourIndex : 1.0);
+             double.IsFinite(flow.FlowBehaviourIndex) && flow.FlowBehaviourIndex > 0.0 ? flow.FlowBehaviourIndex : 1.0,
+             double.IsFinite(flow.TurbulenceWeight) ? Math.Clamp(flow.TurbulenceWeight, 0.0, 1.0) : 0.0);
 
         private static FlowRegime Regime(PackageRegime regime) => regime switch
         {

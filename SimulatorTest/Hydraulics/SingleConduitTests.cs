@@ -77,15 +77,6 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             return result;
         }
 
-        /// <summary>Colebrook–White by plain fixed-point iteration, independent of the production solver.</summary>
-        private static double ColebrookReference(double re, double relativeRoughness)
-        {
-            double x = 8.0;
-            for (int k = 0; k < 200; k++)
-                x = -2.0 * Math.Log10(relativeRoughness / 3.7 + 2.51 * x / re);
-            return 1.0 / (x * x);
-        }
-
         // ----------------------------------------------------------------------------------------------
         // Rest
         // ----------------------------------------------------------------------------------------------
@@ -287,7 +278,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void TurbulentSteadyStateIsDarcyWeisbachWithColebrookWhite([Values] FrictionTreatment treatment)
+        public void TurbulentSteadyStateIsDarcyWeisbachWithReedPilehvari([Values] FrictionTreatment treatment)
         {
             // Horizontal pipe, water-like liquid, Re = 2·10⁵; the flow is ramped up over 10 s.
             const double length = 500.0, diameter = 0.1, roughness = 4.6e-5, mu = 1e-3, rho0 = 1000.0, p0 = 1.0e5, c = 1400.0, outletPressure = 3.0e5;
@@ -298,7 +289,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
 
             // Re = ṁ·D/(A·μ) is constant along the pipe, so f is too: dp/ds = −f·ṁ²/(2·D·A²·ρ(p))
             double re = massRate * diameter / (area * mu);
-            double f = ColebrookReference(re, roughness / diameter);
+            // Darcy factor of Reed and Pilehvari for n = 1, independent of the production code
+            double f = 4.0 * NewtonianWallFrictionTests.ReedPilehvariReference(re, roughness / diameter).Factor;
             double Rho(double p) => rho0 + (p - p0) / (c * c);
             double[] reference = MarchFromOutlet(p => -f * massRate * massRate / (2.0 * diameter * area * area * Rho(p)), outletPressure, n, branch.IntervalLength);
 

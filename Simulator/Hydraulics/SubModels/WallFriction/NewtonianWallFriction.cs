@@ -1,9 +1,11 @@
+using PackageFriction = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFriction;
+
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction
 {
     /// <summary>
-    /// Wall friction of a Newtonian fluid in a pipe or a concentric annulus (eq. 21–23 and section 3.4 of
-    /// Cayeux, OMAE2026-176602): laminar below Re = 2100, Colebrook–White above Re = 4000, and a
-    /// Reynolds-weighted average of the two in between.
+    /// Wall friction of a Newtonian fluid in a pipe or a concentric annulus (section 3.4 of Cayeux, OMAE2026-176602), with
+    /// the transitional and turbulent friction of Reed and Pilehvari (1993) from the <c>OSDC.DotnetLibraries.Drilling.Rheology</c>
+    /// package, as <see cref="GeneralizedNewtonianWallFriction"/> uses it for other fluids.
     /// </summary>
     /// <remarks>
     /// <list type="bullet">
@@ -11,27 +13,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     ///   <item><b>Laminar annulus:</b> the exact Couette–Poiseuille solution of the concentric annulus,
     ///   with the inner and outer walls moving at their own axial velocities. With stationary walls this is
     ///   Lamb's solution.</item>
-    ///   <item><b>Turbulent:</b> τ = f·ρ·w|w|/8 on each wall, with w the bulk velocity relative to that wall
-    ///   and the Darcy factor f of Colebrook–White at the Reynolds number of the section. With stationary
-    ///   walls this is Darcy–Weisbach on the hydraulic diameter. With moving walls it is an approximation,
-    ///   to be revisited with the clinging models of stage 6.</item>
-    ///   <item><b>Transition:</b> τ = (1 − w_Re)·τ_laminar + w_Re·τ_turbulent with
-    ///   w_Re = (Re − 2100)/(4000 − 2100).</item>
+    ///   <item><b>Reynolds number:</b> Re = ρ·|u − V̄|·D_eff/μ, with V̄ the perimeter-weighted mean wall velocity (the
+    ///   pipe-wall velocity for a pipe) and the effective diameter of Reed and Pilehvari for n = 1: D_eff = D in a pipe and
+    ///   2/3·D_h in an annulus, D_h = D_o − D_i. The viscosity is the apparent viscosity of the rheology at the laminar wall
+    ///   shear rate 8·|u − V̄|/D_eff, which is exact for a Newtonian rheology.</item>
+    ///   <item><b>Friction factor:</b> the Fanning factor f of the package's Reed–Pilehvari method at n = 1: the laminar
+    ///   f_L = 16/Re and the turbulent factor of Colebrook's form with the relative roughness ε/D_eff, joined by the Churchill
+    ///   blend. The transition starts at f·Re = 16.1, Re = 2100 in a pipe.</item>
+    ///   <item><b>Stresses:</b> τ = (1 − w)·(f/f_L)·τ_laminar + w·f·ρ·s|s|/2 on each wall, with s = u − V_wall the slip at that
+    ///   wall and w = 1 − (f_L/f)¹² the turbulent share of the blend. Laminar flow (f = f_L, w = 0) keeps the exact laminar
+    ///   stresses. With still walls the mean stress is f·ρ·u²/2 in a pipe; in an annulus the laminar part keeps the ratio of the
+    ///   exact solution to the narrow slot of the method. In turbulent flow (w = 1) each wall gets the stress of its own slip, an
+    ///   approximation when the walls move.</item>
     /// </list>
-    /// Re = ρ·|u − V̄|·D_h/μ, with V̄ the perimeter-weighted mean wall velocity (the pipe-wall velocity for a
-    /// pipe) and D_h = D_o − D_i. The viscosity is the apparent viscosity of the rheology at the laminar
-    /// wall shear rate 8·|u − V̄|/D_h, which is exact for a Newtonian rheology. Non-Newtonian laws use
-    /// <see cref="GeneralizedNewtonianWallFriction"/>. The stresses also report Re, n′ = 1, the weight w_Re of the
-    /// turbulent law and the viscosity, for the corrections of an annulus (stage 7).
+    /// Non-Newtonian laws use <see cref="GeneralizedNewtonianWallFriction"/>. The stresses also report Re, n′ = 1, the weight w
+    /// and the viscosity, for the corrections of an annulus (stage 7).
     /// </remarks>
     public sealed class NewtonianWallFriction : IWallFrictionModel
     {
-        /// <summary>Upper Reynolds number of the laminar regime.</summary>
-        public const double LaminarReynoldsLimit = 2100.0;
-
-        /// <summary>Lower Reynolds number of the turbulent regime.</summary>
-        public const double TurbulentReynoldsLimit = 4000.0;
-
         /// <summary>Floor of the shear rate at which the apparent viscosity is read [1/s].</summary>
         private const double MinimumShearRate = 1e-6;
 
@@ -49,37 +48,52 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
             if (annulus && !(innerDiameter < outerDiameter))
                 throw new ArgumentOutOfRangeException(nameof(context), "The inner diameter must be smaller than the outer diameter.");
             double hydraulicDiameter = outerDiameter - innerDiameter;
+            double effectiveDiameter = annulus ? 2.0 / 3.0 * hydraulicDiameter : outerDiameter;
 
             double meanWallVelocity = annulus
                 ? (innerDiameter * context.InnerWallVelocity + outerDiameter * context.OuterWallVelocity) / (innerDiameter + outerDiameter)
                 : context.OuterWallVelocity;
             double relativeSpeed = Math.Abs(context.BulkVelocity - meanWallVelocity);
-            double viscosity = context.Rheology.ApparentViscosity(Math.Max(8.0 * relativeSpeed / hydraulicDiameter, MinimumShearRate));
-            double reynoldsNumber = context.Density * relativeSpeed * hydraulicDiameter / viscosity;
+            double viscosity = context.Rheology.ApparentViscosity(Math.Max(8.0 * relativeSpeed / effectiveDiameter, MinimumShearRate));
+            double reynoldsNumber = context.Density * relativeSpeed * effectiveDiameter / viscosity;
 
             (double laminarInner, double laminarOuter) = annulus
                 ? LaminarAnnulus(context.BulkVelocity, context.InnerWallVelocity, context.OuterWallVelocity, innerDiameter, outerDiameter, viscosity)
                 : (0.0, 8.0 * viscosity * (context.BulkVelocity - context.OuterWallVelocity) / outerDiameter);
-            if (!(reynoldsNumber > LaminarReynoldsLimit))
-                return new WallShearStresses(laminarInner, laminarOuter, FlowRegime.Laminar) { ReynoldsNumber = reynoldsNumber, ApparentViscosity = viscosity };
+            WallShearStresses laminar = new(laminarInner, laminarOuter, FlowRegime.Laminar) { ReynoldsNumber = reynoldsNumber, ApparentViscosity = viscosity };
+            if (!(reynoldsNumber > 0.0) || double.IsInfinity(reynoldsNumber))
+                return laminar;
 
-            double frictionFactor = ColebrookWhite.FrictionFactor(reynoldsNumber, context.Roughness / hydraulicDiameter);
+            // Fanning factors of the Reed–Pilehvari method at n = 1; the package returns exactly f_L where the blend is laminar
+            double relativeRoughness = Math.Max(0.0, context.Roughness) / effectiveDiameter;
+            double laminarFactor = 16.0 / reynoldsNumber;
+            double factor = 0.25 * PackageFriction.ReedPilehvariDarcyFrictionFactor(reynoldsNumber, 1.0, relativeRoughness);
+            if (!(factor > laminarFactor))
+                return laminar;
+            double laminarShare = laminarFactor / factor;
+            laminarShare *= laminarShare;
+            laminarShare *= laminarShare * laminarShare;
+            double weight = 1.0 - laminarShare * laminarShare;
+
+            FlowRegime regime = FlowRegime.Laminar;
+            if (factor * reynoldsNumber > PackageFriction.ReedPilehvariTransitionStart)
+            {
+                double turbulentFactor = 0.25 * PackageFriction.DarcyFrictionFactor(reynoldsNumber, 1.0, relativeRoughness);
+                regime = Math.Abs(factor - turbulentFactor) <= 0.01 * turbulentFactor ? FlowRegime.Turbulent : FlowRegime.Transitional;
+            }
+
+            // (1 − w)·(f/f_L)·τ_laminar + w·f·ρ·s|s|/2 on each wall
+            double laminarScale = (1.0 - weight) * factor / laminarFactor;
+            double slipFactor = 0.5 * weight * factor * context.Density;
             double outerSlip = context.BulkVelocity - context.OuterWallVelocity;
-            double turbulentOuter = 0.125 * frictionFactor * context.Density * outerSlip * Math.Abs(outerSlip);
-            double turbulentInner = 0.0;
+            double outer = laminarScale * laminarOuter + slipFactor * outerSlip * Math.Abs(outerSlip);
+            double inner = 0.0;
             if (annulus)
             {
                 double innerSlip = context.BulkVelocity - context.InnerWallVelocity;
-                turbulentInner = 0.125 * frictionFactor * context.Density * innerSlip * Math.Abs(innerSlip);
+                inner = laminarScale * laminarInner + slipFactor * innerSlip * Math.Abs(innerSlip);
             }
-            if (reynoldsNumber >= TurbulentReynoldsLimit)
-                return new WallShearStresses(turbulentInner, turbulentOuter, FlowRegime.Turbulent) { ReynoldsNumber = reynoldsNumber, TurbulenceWeight = 1.0, ApparentViscosity = viscosity };
-
-            double weight = (reynoldsNumber - LaminarReynoldsLimit) / (TurbulentReynoldsLimit - LaminarReynoldsLimit);
-            return new WallShearStresses(
-                (1.0 - weight) * laminarInner + weight * turbulentInner,
-                (1.0 - weight) * laminarOuter + weight * turbulentOuter,
-                FlowRegime.Transitional) { ReynoldsNumber = reynoldsNumber, TurbulenceWeight = weight, ApparentViscosity = viscosity };
+            return new WallShearStresses(inner, outer, regime) { ReynoldsNumber = reynoldsNumber, TurbulenceWeight = weight, ApparentViscosity = viscosity };
         }
 
         /// <summary>

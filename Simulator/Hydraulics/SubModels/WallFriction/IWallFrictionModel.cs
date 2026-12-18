@@ -71,16 +71,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// </remarks>
     public readonly record struct WallShearStresses(double InnerWall, double OuterWall, FlowRegime Regime)
     {
-        /// <summary>Generalised Reynolds number Re′ of the flow relative to the walls; 0 at rest [-].</summary>
+        /// <summary>Generalised Reynolds number Re′ of Reed and Pilehvari, 8ρv²/τ_w, of the flow relative to the walls; 0 at rest [-].</summary>
         public double ReynoldsNumber { get; init; }
 
         /// <summary>Generalised flow-behaviour index n′ at the wall shear rate [-]; 1 for a Newtonian fluid.</summary>
         public double FlowBehaviourIndex { get; init; } = 1.0;
 
-        /// <summary>Share of the turbulent law in the stresses, 0 in laminar and 1 in turbulent flow [-].</summary>
+        /// <summary>
+        /// Share of the turbulent law in the stresses, 1 − (f_L/f)¹² of the Churchill blend: 0 at low Re′, at most 0.072 while the
+        /// flow is laminar, and 1 in turbulent flow [-].
+        /// </summary>
         public double TurbulenceWeight { get; init; }
 
-        /// <summary>Apparent viscosity behind Re′, ρ·|u − V|·D_h/Re′ with V the wall velocity the law uses [Pa·s]; a law may leave it at 0 at rest.</summary>
+        /// <summary>
+        /// Apparent viscosity at the wall behind Re′, τ_w/(8·|u − V|/D_eff) = ρ·|u − V|·D_eff/Re′ with V the wall velocity the law
+        /// uses and D_eff the effective diameter of Reed and Pilehvari [Pa·s]; a law may leave it at 0 at rest.
+        /// </summary>
         public double ApparentViscosity { get; init; }
     }
 

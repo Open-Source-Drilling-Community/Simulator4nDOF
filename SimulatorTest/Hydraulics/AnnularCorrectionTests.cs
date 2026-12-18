@@ -11,6 +11,7 @@ using NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts;
 using static NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.MovingStringTests;
 using Conduit = OSDC.DotnetLibraries.Drilling.Rheology.Conduit;
 using ConduitFlow = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFlow;
+using ConduitFrictionMethod = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFrictionMethod;
 using ConduitShape = OSDC.DotnetLibraries.Drilling.Rheology.ConduitShape;
 using PackageFriction = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFriction;
 
@@ -286,25 +287,29 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 Geometry = FlowGeometry.Annulus, BulkVelocity = u, Density = 1300.0, OuterDiameter = Hole, InnerDiameter = Pipe,
                 Roughness = 4.6e-5, Rheology = new NewtonianRheology(0.02)
             });
-            double reynolds = 1300.0 * 0.5 * (Hole - Pipe) / 0.02;
-            WallShearStresses transitional = Evaluate(0.5);
+            // Re = ρ·|u|·D_eff/μ with D_eff = 2/3·D_h, and the turbulent share 1 − (f_L/f)¹² of the Reed–Pilehvari blend
+            double reynolds = 1300.0 * 0.58 * 2.0 / 3.0 * (Hole - Pipe) / 0.02;
+            WallShearStresses transitional = Evaluate(0.58);
+            double factor = 0.25 * PackageFriction.ReedPilehvariDarcyFrictionFactor(reynolds, 1.0, 4.6e-5 / (2.0 / 3.0 * (Hole - Pipe)));
             Assert.Multiple(() =>
             {
                 Assert.That(transitional.ReynoldsNumber, Is.EqualTo(reynolds).Within(1e-9 * reynolds));
-                Assert.That(transitional.TurbulenceWeight, Is.EqualTo((reynolds - 2100.0) / 1900.0).Within(1e-12));
+                Assert.That(transitional.Regime, Is.EqualTo(FlowRegime.Transitional));
+                Assert.That(transitional.TurbulenceWeight, Is.EqualTo(1.0 - Math.Pow(16.0 / reynolds / factor, 12)).Within(1e-12));
+                Assert.That(transitional.TurbulenceWeight, Is.InRange(0.1, 0.99));
                 Assert.That(transitional.FlowBehaviourIndex, Is.EqualTo(1.0));
                 Assert.That(transitional.ApparentViscosity, Is.EqualTo(0.02).Within(1e-15));
                 Assert.That(Evaluate(0.1).TurbulenceWeight, Is.EqualTo(0.0));
-                Assert.That(Evaluate(-2.0).TurbulenceWeight, Is.EqualTo(1.0));
-                Assert.That(Evaluate(-2.0).ReynoldsNumber, Is.EqualTo(4.0 * reynolds).Within(1e-9 * reynolds));
+                Assert.That(Evaluate(-2.32).TurbulenceWeight, Is.EqualTo(1.0).Within(1e-6));
+                Assert.That(Evaluate(-2.32).ReynoldsNumber, Is.EqualTo(4.0 * reynolds).Within(1e-9 * reynolds));
             });
         }
 
         [Test]
         public void TheGeneralizedNewtonianLawReportsThePackageFlowParameters()
         {
-            // Re′ and n′ of the package's ConduitFlow, the Guillot weight, and μ′ = ρ·v·D_h/Re′
-            var friction = new GeneralizedNewtonianWallFriction();
+            // Re′, n′ and the turbulence weight of the package's ConduitFlow, and μ′ = ρ·v·D_eff/Re′
+            var friction = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.ReedPilehvari };
             var rheology = new HerschelBulkleyRheology(5.0, 0.3, 0.65);
             const double density = 1300.0;
             Assert.Multiple(() =>
@@ -319,20 +324,55 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                     ConduitFlow flow = PackageFriction.Evaluate(rheology.FlowCurve(ConduitShape.Annulus), Conduit.Annulus(Hole, Pipe), density, u, 4.6e-5);
                     Assert.That(stresses.ReynoldsNumber, Is.EqualTo(flow.ReynoldsNumber).Within(1e-12 * flow.ReynoldsNumber), $"u = {u}: Re′");
                     Assert.That(stresses.FlowBehaviourIndex, Is.EqualTo(flow.FlowBehaviourIndex).Within(1e-12), $"u = {u}: n′");
-                    Assert.That(stresses.TurbulenceWeight, Is.EqualTo(GeneralizedNewtonianWallFriction.TurbulenceWeight(flow.ReynoldsNumber, flow.FlowBehaviourIndex)), $"u = {u}: w");
-                    Assert.That(stresses.ApparentViscosity, Is.EqualTo(density * u * (Hole - Pipe) / flow.ReynoldsNumber).Within(1e-12 * stresses.ApparentViscosity), $"u = {u}: μ′");
+                    Assert.That(stresses.TurbulenceWeight, Is.EqualTo(flow.TurbulenceWeight), $"u = {u}: w");
+                    double effective = PackageFriction.EffectiveDiameter(ConduitShape.Annulus, Hole - Pipe, flow.FlowBehaviourIndex);
+                    Assert.That(stresses.ApparentViscosity, Is.EqualTo(density * u * effective / flow.ReynoldsNumber).Within(1e-12 * stresses.ApparentViscosity), $"u = {u}: μ′");
+                    // On a smooth wall the weight of the law is that of the package
+                    ConduitFlow smooth = PackageFriction.Evaluate(rheology.FlowCurve(ConduitShape.Annulus), Conduit.Annulus(Hole, Pipe), density, u);
+                    Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(smooth.ReynoldsNumber, smooth.FlowBehaviourIndex, ConduitFrictionMethod.ReedPilehvari),
+                        Is.EqualTo(smooth.TurbulenceWeight).Within(1e-12), $"u = {u}: smooth-wall w");
                 }
-                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(2000.0, 1.0), Is.EqualTo(0.0));
-                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(2550.0, 1.0), Is.EqualTo(0.5).Within(1e-12));
-                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(1e5, 2.0), Is.EqualTo(0.0), "n′ ≥ 2 stays laminar");
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(500.0, 1.0, ConduitFrictionMethod.ReedPilehvari), Is.EqualTo(0.0), "the blend is exactly laminar");
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(2100.0, 1.0, ConduitFrictionMethod.ReedPilehvari), Is.InRange(0.05, 0.1), "start of the transition, f·Re′ = 16.1 at Re′ ≈ 2110");
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(1e5, 1.0, ConduitFrictionMethod.ReedPilehvari), Is.EqualTo(1.0).Within(1e-9));
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(1e5, 2.0, ConduitFrictionMethod.ReedPilehvari), Is.EqualTo(0.0), "n′ ≥ 2 stays laminar");
             });
         }
 
         [Test]
-        public void FitsReportTheirFlowParametersWhenAsked()
+        public void TheGeneralizedNewtonianLawReportsThePackageFlowParametersWithTheHydraulicDiameter()
+        {
+            // Re′ and n′ of the package's ConduitFlow, the Guillot weight, and μ′ = ρ·v·D_h/Re′
+            var friction = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.HydraulicDiameter };
+            var rheology = new HerschelBulkleyRheology(5.0, 0.3, 0.65);
+            const double density = 1300.0;
+            Assert.Multiple(() =>
+            {
+                foreach (double u in new[] { 0.05, 0.8, 2.5, 6.0 })
+                {
+                    WallShearStresses stresses = friction.Evaluate(new WallFrictionContext
+                    {
+                        Geometry = FlowGeometry.Annulus, BulkVelocity = u, Density = density, OuterDiameter = Hole, InnerDiameter = Pipe,
+                        Roughness = 4.6e-5, Rheology = rheology, FlowParametersRequested = true
+                    });
+                    ConduitFlow flow = PackageFriction.Evaluate(rheology.FlowCurve(ConduitShape.Annulus), Conduit.Annulus(Hole, Pipe), density, u, 4.6e-5,
+                        ConduitFrictionMethod.HydraulicDiameter);
+                    Assert.That(stresses.ReynoldsNumber, Is.EqualTo(flow.ReynoldsNumber).Within(1e-12 * flow.ReynoldsNumber), $"u = {u}: Re′");
+                    Assert.That(stresses.FlowBehaviourIndex, Is.EqualTo(flow.FlowBehaviourIndex).Within(1e-12), $"u = {u}: n′");
+                    Assert.That(stresses.TurbulenceWeight, Is.EqualTo(GeneralizedNewtonianWallFriction.TurbulenceWeight(flow.ReynoldsNumber, flow.FlowBehaviourIndex, ConduitFrictionMethod.HydraulicDiameter)).Within(1e-15), $"u = {u}: w");
+                    Assert.That(stresses.ApparentViscosity, Is.EqualTo(density * u * (Hole - Pipe) / flow.ReynoldsNumber).Within(1e-12 * stresses.ApparentViscosity), $"u = {u}: μ′");
+                }
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(2000.0, 1.0, ConduitFrictionMethod.HydraulicDiameter), Is.EqualTo(0.0));
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(2550.0, 1.0, ConduitFrictionMethod.HydraulicDiameter), Is.EqualTo(0.5).Within(1e-12));
+                Assert.That(GeneralizedNewtonianWallFriction.TurbulenceWeight(1e5, 2.0, ConduitFrictionMethod.HydraulicDiameter), Is.EqualTo(0.0), "n′ ≥ 2 stays laminar");
+            });
+        }
+
+        [Test]
+        public void FitsReportTheirFlowParametersWhenAsked([Values] ConduitFrictionMethod method)
         {
             // Between fits Re′ and n′ are interpolated as the stress is; without a request the extra passes are skipped
-            var friction = new GeneralizedNewtonianWallFriction();
+            var friction = new GeneralizedNewtonianWallFriction { Method = method };
             RheologyProviderFromFits provider = NonNewtonianFrictionTests.MudFits();
             IRheologyModel rheology = provider.At(2e7, 330.0);
             WallFrictionContext Context(bool requested, IRheologyModel model) => new()
@@ -351,7 +391,10 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 Assert.That(skipped.FlowBehaviourIndex, Is.EqualTo(1.0));
                 Assert.That(reported.ReynoldsNumber, Is.InRange(fitReynolds.Min(), fitReynolds.Max()));
                 Assert.That(reported.FlowBehaviourIndex, Is.InRange(0.3, 1.0));
-                Assert.That(reported.ApparentViscosity, Is.EqualTo(1300.0 * 0.7 * (Hole - Pipe) / reported.ReynoldsNumber).Within(1e-12));
+                double effective = method == ConduitFrictionMethod.ReedPilehvari
+                    ? PackageFriction.EffectiveDiameter(ConduitShape.Annulus, Hole - Pipe, reported.FlowBehaviourIndex)
+                    : Hole - Pipe;
+                Assert.That(reported.ApparentViscosity, Is.EqualTo(1300.0 * 0.7 * effective / reported.ReynoldsNumber).Within(1e-12));
             });
         }
 

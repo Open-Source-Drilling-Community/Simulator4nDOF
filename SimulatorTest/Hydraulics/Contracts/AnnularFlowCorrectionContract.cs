@@ -1,5 +1,8 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+using ConduitFrictionMethod = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFrictionMethod;
+using ConduitShape = OSDC.DotnetLibraries.Drilling.Rheology.ConduitShape;
+using PackageFriction = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFriction;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
 {
@@ -12,13 +15,18 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
 
         /// <summary>
         /// The inputs a friction law would give for a fluid of viscosity <paramref name="viscosity"/> and flow-behaviour
-        /// index <paramref name="index"/> at the bulk velocity <paramref name="velocity"/>: Re′ = ρ·v·D_h/μ, the Guillot
-        /// weight of the turbulent law, μ′ = μ. A 5-in. pipe in an 8½-in. hole unless the diameters are given.
+        /// index <paramref name="index"/> at the bulk velocity <paramref name="velocity"/>, with the friction method
+        /// <see cref="WallFrictionMethod.Default"/>: Re′ = ρ·v·D/μ with D the effective diameter of Reed and Pilehvari or the
+        /// hydraulic diameter, the turbulence weight of that method on a smooth wall, μ′ = μ.
+        /// A 5-in. pipe in an 8½-in. hole unless the diameters are given.
         /// </summary>
         internal static AnnularFlowContext Context(double eccentricity, double angularVelocity, double velocity, double viscosity = 0.03, double index = 1.0,
             double inner = 0.127, double outer = 0.2159)
         {
-            double reynolds = velocity == 0.0 ? 0.0 : Density * Math.Abs(velocity) * (outer - inner) / viscosity;
+            double effective = WallFrictionMethod.Default == ConduitFrictionMethod.ReedPilehvari
+                ? PackageFriction.EffectiveDiameter(ConduitShape.Annulus, outer - inner, index)
+                : outer - inner;
+            double reynolds = velocity == 0.0 ? 0.0 : Density * Math.Abs(velocity) * effective / viscosity;
             return new AnnularFlowContext
             {
                 Eccentricity = eccentricity,
@@ -28,12 +36,12 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
                 Density = Density,
                 ReynoldsNumber = reynolds,
                 FlowBehaviourIndex = index,
-                TurbulenceWeight = GeneralizedNewtonianWallFriction.TurbulenceWeight(reynolds, index),
+                TurbulenceWeight = GeneralizedNewtonianWallFriction.TurbulenceWeight(reynolds, index, WallFrictionMethod.Default),
                 ApparentViscosity = velocity == 0.0 ? 0.0 : viscosity
             };
         }
 
-        /// <summary>Bulk velocities from 1 mm/s to 10 m/s, logarithmically spaced: Re′ from about 0.04 to 4·10⁵.</summary>
+        /// <summary>Bulk velocities from 1 mm/s to 10 m/s, logarithmically spaced: Re′ from about 0.03 to 3·10⁵.</summary>
         private static double[] Speeds() => Enumerable.Range(0, 81).Select(i => Math.Pow(10.0, -3.0 + 0.05 * i)).ToArray();
 
         private static readonly double[] Indices = { 0.3, 0.5, 0.8, 1.0, 1.2 };

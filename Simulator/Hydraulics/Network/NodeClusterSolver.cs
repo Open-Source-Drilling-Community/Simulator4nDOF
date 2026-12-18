@@ -34,6 +34,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// difference, such as a check valve that closes (stage 6), would otherwise make the iterates bounce between
     /// its two branches.
     /// </para>
+    /// <para>
+    /// A step that turns back the last full step without being much shorter is halved too. Newton's method bounces
+    /// between two iterates around the root of a law like the regularised square root of an orifice near zero flow,
+    /// while the residuals only decrease slowly, so the line search does not see it; half the step lands near the
+    /// midpoint of the two iterates, close to the root.
+    /// </para>
     /// </remarks>
     public sealed class NodeClusterSolver
     {
@@ -66,6 +72,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // Sum of the magnitudes of the terms of each residual, which sets how small round-off lets it get
         private readonly double[] residualScale;
         private readonly double[] step;
+        // The last Newton step applied, for the test of a step that turns back
+        private readonly double[] previousStep;
         private readonly double[] inflow;
         // Pressures before the last step, for the line search
         private readonly double[] previousPressure;
@@ -94,6 +102,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             residual = new double[candidates];
             residualScale = new double[candidates];
             step = new double[candidates];
+            previousStep = new double[candidates];
             inflow = new double[this.nodes.Length];
             previousPressure = new double[this.nodes.Length];
         }
@@ -247,8 +256,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     step[r] = -residual[r];
                 SolveDense(jacobian, step, unknownCount);
 
+                // A step that turns back the last full one (cosine below −0.9) without being less than half as long: the
+                // iterates bounce around the root, so take half the step. Not after a backtracked or scaled step.
+                double scale = iteration > 2 && lastScale == 1.0 && TurnsBack() ? 0.5 : 1.0;
                 // Keep the pressures positive: never let a node lose more than half its pressure in one step.
-                double scale = 1.0;
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     int r = unknownIndex[i];
@@ -259,6 +270,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // first iteration, whose densities were those of the previous level
                 bool converged = iteration > 1;
                 lastScale = scale;
+                for (int r = 0; r < unknownCount; r++)
+                    previousStep[r] = scale * step[r];
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     int r = unknownIndex[i];
@@ -288,6 +301,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             throw new InvalidOperationException(
                 $"The pressures of nodes {string.Join(", ", nodes.Select(node => $"'{node.Name}'"))} did not converge in {MaximumIterations} Newton iterations at t = {time} s.");
+        }
+
+        /// <summary>
+        /// True when the Newton step turns back the last step applied: the cosine of their angle is below −0.9 and the
+        /// new step is at least half as long.
+        /// </summary>
+        private bool TurnsBack()
+        {
+            double dot = 0.0, current = 0.0, previous = 0.0;
+            for (int r = 0; r < unknownCount; r++)
+            {
+                dot += step[r] * previousStep[r];
+                current += step[r] * step[r];
+                previous += previousStep[r] * previousStep[r];
+            }
+            return current >= 0.25 * previous && dot < -0.9 * Math.Sqrt(current * previous);
         }
 
         /// <summary>Densities at the branch ends at the current iterate.</summary>

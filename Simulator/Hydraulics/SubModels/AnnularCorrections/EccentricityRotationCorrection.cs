@@ -11,11 +11,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCo
     ///   <item><b>Eccentricity</b>, e = 2r/(d_w − d_o), κ = d_o/d_w. Laminar, Haciislamoglu and Langlinais (1990), thesis
     ///   eq. (22): C = 1 − 0.072·(e/n)·κ^0.8454 − 1.5·e²√n·κ^0.1852 + 0.96·e³√n·κ^0.2527. Turbulent, Haciislamoglu and
     ///   Cartalos (1994), eq. (23): C = 1 − 0.048·(e/n)·κ^0.8454 − (2/3)·e²√n·κ^0.1852 + 0.285·e³√n·κ^0.2527. In transition
-    ///   they are blended with the turbulence weight of the friction law, which is linear in the generalised Reynolds
-    ///   number. n is the generalised flow-behaviour index n′.</item>
+    ///   they are blended with the turbulence weight of the friction law, the turbulent share of the Churchill blend of Reed
+    ///   and Pilehvari. n is the generalised flow-behaviour index n′.</item>
     ///   <item><b>Rotation</b>, fitted to full-scale measurements on the Ullrigg test rig, eq. (25) and (26):
-    ///   C_rot = 1 + max(0, 1.639 − 394.63/Re′)·√Ta/Re′ with Ta = d_o·(d_w − d_o)³/16·(ρ·θ̇/(2π·μ_eff))². μ_eff is the
-    ///   apparent viscosity behind Re′ (decision 1 of stage 7).</item>
+    ///   C_rot = 1 + max(0, 1.639 − 394.63/Re′)·√Ta/Re′ with Ta = d_o·(d_w − d_o)³/16·(ρ·θ̇/(2π·μ_eff))². Re′ is the Reynolds
+    ///   number of Reed and Pilehvari, 8ρv²/τ_w, and μ_eff the apparent viscosity at the wall behind it, τ_w/(8v/D_eff)
+    ///   (decision 1 of stage 7).</item>
     ///   <item><b>Limits</b> (decision 2 of stage 7): e is limited to 1 and κ is extrapolated; n′ is held in [0.4, 1], below
     ///   which eq. (22) can turn negative; Ta is held at 420 000; Re′ is not limited, since eq. (25) vanishes below
     ///   Re′ = 241. Every input outside the range its correlation was fitted on is reported in

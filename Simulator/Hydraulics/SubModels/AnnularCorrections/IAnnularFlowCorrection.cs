@@ -25,7 +25,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCo
         /// <summary>Fluid density [kg/m³].</summary>
         public double Density { get; init; }
 
-        /// <summary>Generalised (Metzner–Reed) Reynolds number Re′ of the concentric flow; 0 without flow.</summary>
+        /// <summary>Generalised Reynolds number Re′ of Reed and Pilehvari, 8ρv²/τ_w, of the concentric flow; 0 without flow.</summary>
         public double ReynoldsNumber { get; init; }
 
         /// <summary>Generalised flow-behaviour index n′ at the wall shear rate.</summary>
@@ -34,7 +34,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCo
         /// <summary>Share of the turbulent law in the friction, 0 in laminar and 1 in turbulent flow.</summary>
         public double TurbulenceWeight { get; init; }
 
-        /// <summary>Apparent viscosity behind Re′, ρ·|u − V|·D_h/Re′ with V the wall velocity the law uses [Pa·s]; 0 without flow.</summary>
+        /// <summary>
+        /// Apparent viscosity at the wall behind Re′, ρ·|u − V|·D_eff/Re′ with V the wall velocity the law uses and D_eff the
+        /// effective diameter of Reed and Pilehvari [Pa·s]; 0 without flow.
+        /// </summary>
         public double ApparentViscosity { get; init; }
     }
 

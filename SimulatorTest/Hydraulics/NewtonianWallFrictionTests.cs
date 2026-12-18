@@ -5,8 +5,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
 {
     /// <summary>
     /// Reference values of <see cref="NewtonianWallFriction"/> (section 4.5 of the integration plan): 8μu/D in a
-    /// laminar pipe, Lamb's solution in a laminar concentric annulus, Colebrook–White in turbulent flow, and
-    /// Couette–Poiseuille flow with a moving inner wall. The generic properties are in
+    /// laminar pipe, Lamb's solution in a laminar concentric annulus, the method of Reed and Pilehvari (1993) in
+    /// transitional and turbulent flow, and Couette–Poiseuille flow with a moving inner wall. The generic properties are in
     /// <c>Contracts/WallFrictionModelContract</c>.
     /// </summary>
     public class NewtonianWallFrictionTests
@@ -38,7 +38,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             Rheology = new NewtonianRheology(Mu)
         };
 
-        /// <summary>Colebrook–White by plain fixed-point iteration, independent of the production solver.</summary>
+        /// <summary>Colebrook–White (Darcy factor) by plain fixed-point iteration.</summary>
         private static double ColebrookReference(double re, double relativeRoughness)
         {
             double x = 8.0;
@@ -47,16 +47,39 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             return 1.0 / (x * x);
         }
 
+        /// <summary>
+        /// Fanning factor of Reed and Pilehvari (1993) for n = 1, independent of the package: the turbulent factor of
+        /// 1/√f = −4·log10(0.27·ε/D_eff + 10^0.1/(Re·√f)) by bisection, the transitional C·Re² with C = 9.4·10⁻⁹/(4.767 − 2.167)²,
+        /// and the Churchill blend f = (f_L¹² + (f_Tr⁻⁸ + f_T⁻⁸)^(−12/8))^(1/12).
+        /// </summary>
+        internal static (double Factor, double Turbulent) ReedPilehvariReference(double re, double relativeRoughness)
+        {
+            double lo = 0.5, hi = 200.0;
+            for (int k = 0; k < 200; k++)
+            {
+                double x = 0.5 * (lo + hi);
+                if (x + 4.0 * Math.Log10(0.27 * relativeRoughness + Math.Pow(10.0, 0.1) / (re / x)) > 0.0)
+                    hi = x;
+                else
+                    lo = x;
+            }
+            double xt = 0.5 * (lo + hi), turbulent = 1.0 / (xt * xt);
+            double laminar = 16.0 / re, transitional = 9.4e-9 / Math.Pow(4.767 - 2.167, 2) * re * re;
+            double f1 = Math.Pow(Math.Pow(transitional, -8) + Math.Pow(turbulent, -8), -1.0 / 8.0);
+            return (Math.Pow(Math.Pow(laminar, 12) + Math.Pow(f1, 12), 1.0 / 12.0), turbulent);
+        }
+
         [Test]
         public void LaminarPipeStressIsEightMuUOverD()
         {
             const double d = 0.1086;
             Assert.Multiple(() =>
             {
-                foreach (double u in new[] { 1e-4, 0.01, 0.1, 0.25 })
+                // Up to Re ≈ 1000 the blend of Reed and Pilehvari is exactly laminar
+                foreach (double u in new[] { 1e-4, 0.01, 0.1 })
                 {
                     WallShearStresses stresses = Model.Evaluate(Pipe(u, d));
-                    Assert.That(Rho * u * d / Mu, Is.LessThan(2100.0));
+                    Assert.That(Rho * u * d / Mu, Is.LessThan(1000.0));
                     Assert.That(stresses.OuterWall, Is.EqualTo(8.0 * Mu * u / d).Within(1e-13 * Mu * u / d), $"u = {u}");
                     Assert.That(stresses.InnerWall, Is.EqualTo(0.0));
                     Assert.That(stresses.Regime, Is.EqualTo(FlowRegime.Laminar));
@@ -65,36 +88,44 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void TurbulentPipeStressFollowsColebrookWhite()
+        public void TurbulentPipeStressFollowsReedPilehvari()
         {
             Assert.Multiple(() =>
             {
                 foreach (var (u, d, eps, mu) in new[] { (2.0, 0.1, 4.6e-5, 1e-3), (0.8, 0.0826, 0.0, 5e-3), (4.0, 0.15, 1.5e-4, 2e-3) })
                 {
                     double re = Rho * u * d / mu;
-                    double f = ColebrookReference(re, eps / d);
+                    (double f, _) = ReedPilehvariReference(re, eps / d);
                     WallShearStresses stresses = Model.Evaluate(Pipe(u, d, eps, mu: mu));
-                    Assert.That(re, Is.GreaterThan(4000.0));
-                    Assert.That(stresses.OuterWall, Is.EqualTo(f * Rho * u * u / 8.0).Within(1e-12 * f * Rho * u * u), $"Re = {re:G4}");
+                    Assert.That(re, Is.GreaterThan(10000.0));
+                    Assert.That(stresses.OuterWall, Is.EqualTo(0.5 * f * Rho * u * u).Within(1e-10 * f * Rho * u * u), $"Re = {re:G4}");
                     Assert.That(stresses.Regime, Is.EqualTo(FlowRegime.Turbulent));
-                    Assert.That(ColebrookWhite.FrictionFactor(re, eps / d), Is.EqualTo(f).Within(1e-13 * f));
+                    Assert.That(stresses.TurbulenceWeight, Is.EqualTo(1.0).Within(1e-6));
+                    // For n = 1 the turbulent factor is Colebrook–White with slightly different constants
+                    Assert.That(4.0 * f, Is.EqualTo(ColebrookReference(re, eps / d)).Within(0.01 * f), $"Re = {re:G4}");
                 }
             });
         }
 
         [Test]
-        public void TransitionBlendsLaminarAndTurbulentStresses()
+        public void TransitionFollowsTheChurchillBlendOfReedAndPilehvari()
         {
             const double d = 0.1086;
-            double u = 3000.0 * Mu / (Rho * d);   // Re = 3000
-            double weight = (3000.0 - 2100.0) / 1900.0;
-            double laminar = 8.0 * Mu * u / d;
-            double turbulent = ColebrookReference(3000.0, 4.6e-5 / d) * Rho * u * u / 8.0;
-            WallShearStresses stresses = Model.Evaluate(Pipe(u, d));
             Assert.Multiple(() =>
             {
-                Assert.That(stresses.OuterWall, Is.EqualTo((1.0 - weight) * laminar + weight * turbulent).Within(1e-11 * laminar));
-                Assert.That(stresses.Regime, Is.EqualTo(FlowRegime.Transitional));
+                foreach (double re in new[] { 1500.0, 2050.0, 2150.0, 3000.0 })
+                {
+                    double u = re * Mu / (Rho * d);
+                    (double f, _) = ReedPilehvariReference(re, 4.6e-5 / d);
+                    double laminar = 8.0 * Mu * u / d;
+                    WallShearStresses stresses = Model.Evaluate(Pipe(u, d));
+                    // In a pipe the laminar stress is f_L·ρu²/2, so both parts of the stress give f·ρu²/2
+                    Assert.That(stresses.OuterWall, Is.EqualTo(0.5 * f * Rho * u * u).Within(1e-10 * laminar), $"Re = {re}");
+                    Assert.That(stresses.OuterWall, Is.GreaterThan(laminar), $"Re = {re}");
+                    Assert.That(stresses.TurbulenceWeight, Is.EqualTo(1.0 - Math.Pow(16.0 / re / f, 12)).Within(1e-9), $"Re = {re}");
+                    // The transition starts at f·Re = 16.1, Re = 2100 in a pipe
+                    Assert.That(stresses.Regime, Is.EqualTo(re < 2100.0 ? FlowRegime.Laminar : FlowRegime.Transitional), $"Re = {re}");
+                }
             });
         }
 
@@ -119,18 +150,20 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void TurbulentAnnulusIsDarcyWeisbachOnTheHydraulicDiameter()
+        public void TurbulentAnnulusIsReedPilehvariOnTheEffectiveDiameter()
         {
+            // Re and ε on D_eff = 2/3·D_h, and the gradient 2f·ρu²/D_h
             const double u = 3.0;
-            double dh = 0.2159 - 0.127;
-            double re = Rho * u * dh / Mu;
-            double f = ColebrookReference(re, 4.6e-5 / dh);
+            double dh = 0.2159 - 0.127, effective = 2.0 / 3.0 * dh;
+            double re = Rho * u * effective / Mu;
+            (double f, _) = ReedPilehvariReference(re, 4.6e-5 / effective);
             WallShearStresses stresses = Model.Evaluate(Annulus(u));
             double frictionForce = (stresses.InnerWall * Math.PI * 0.127 + stresses.OuterWall * Math.PI * 0.2159) / (Math.PI / 4 * (0.2159 * 0.2159 - 0.127 * 0.127));
             Assert.Multiple(() =>
             {
-                Assert.That(re, Is.GreaterThan(4000.0));
-                Assert.That(frictionForce, Is.EqualTo(f * Rho * u * u / (2.0 * dh)).Within(1e-12 * frictionForce));
+                Assert.That(stresses.Regime, Is.EqualTo(FlowRegime.Turbulent));
+                Assert.That(stresses.ReynoldsNumber, Is.EqualTo(re).Within(1e-12 * re));
+                Assert.That(frictionForce, Is.EqualTo(2.0 * f * Rho * u * u / dh).Within(1e-9 * frictionForce));
             });
         }
 
@@ -143,7 +176,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             const int n = 20000;
             Assert.Multiple(() =>
             {
-                // Pressure gradients small enough for laminar flow (Re < 2100)
+                // Pressure gradients small enough for laminar flow (f·Re ≤ 16.1)
                 foreach (var (g, vi, vo) in new[] { (30.0, 0.3, 0.0), (10.0, -0.4, 0.0), (0.0, 0.5, 0.0), (-15.0, 0.2, 0.1) })
                 {
                     double h = (b - a) / n;

@@ -1,5 +1,6 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+using ConduitFrictionMethod = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFrictionMethod;
 
 namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
 {
@@ -112,20 +113,29 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
         protected override IWallFrictionModel CreateModel() => new NewtonianWallFriction();
     }
 
-    /// <summary><see cref="GeneralizedNewtonianWallFriction"/> with each rheology it accepts.</summary>
-    [TestFixture("Newtonian")]
-    [TestFixture("Bingham")]
-    [TestFixture("PowerLaw")]
-    [TestFixture("HerschelBulkley")]
-    [TestFixture("Quemada")]
-    [TestFixture("RobertsonStiff")]
-    [TestFixture("Fits")]
+    /// <summary><see cref="GeneralizedNewtonianWallFriction"/> with each rheology it accepts and each friction method.</summary>
+    [TestFixture("Newtonian", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("Bingham", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("PowerLaw", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("HerschelBulkley", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("Quemada", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("RobertsonStiff", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("Fits", ConduitFrictionMethod.ReedPilehvari)]
+    [TestFixture("Newtonian", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("Bingham", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("PowerLaw", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("HerschelBulkley", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("Quemada", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("RobertsonStiff", ConduitFrictionMethod.HydraulicDiameter)]
+    [TestFixture("Fits", ConduitFrictionMethod.HydraulicDiameter)]
     public class GeneralizedNewtonianWallFrictionContract : WallFrictionModelContract
     {
         private readonly IRheologyModel rheology;
+        private readonly ConduitFrictionMethod method;
 
-        public GeneralizedNewtonianWallFrictionContract(string rheologyName)
+        public GeneralizedNewtonianWallFrictionContract(string rheologyName, ConduitFrictionMethod method)
         {
+            this.method = method;
             rheology = rheologyName switch
             {
                 "Newtonian" => new NewtonianRheology(0.02),
@@ -140,6 +150,6 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics.Contracts
 
         protected override IRheologyModel Rheology => rheology;
 
-        protected override IWallFrictionModel CreateModel() => new GeneralizedNewtonianWallFriction();
+        protected override IWallFrictionModel CreateModel() => new GeneralizedNewtonianWallFriction { Method = method };
     }
 }

@@ -195,11 +195,11 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         }
 
         [Test]
-        public void HerschelBulkleyAndQuemadaLossesMatchTheReferencesInPipesAndAnnuli()
+        public void HerschelBulkleyAndQuemadaLossesMatchTheReferencesInPipesAndAnnuli([Values] ConduitFrictionMethod method)
         {
             // The friction force the core forms from the wall stresses is the package's pressure gradient, computed here
             // with the exact (untabulated) laminar flow curve
-            var model = new GeneralizedNewtonianWallFriction();
+            var model = new GeneralizedNewtonianWallFriction { Method = method };
             Assert.Multiple(() =>
             {
                 foreach (LawRheology rheology in new LawRheology[] { new HerschelBulkleyRheology(5.0, 0.3, 0.65), new QuemadaRheology(0.01, 20.0, 0.8, 0.2) })
@@ -209,7 +209,7 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                         var curve = new ExactLaminarFlowCurve(rheology.Law, conduit.Shape);
                         foreach (double velocity in new[] { -2.5, 0.05, 0.5, 2.5, 6.0 })
                         {
-                            double expected = PackageFriction.Evaluate(curve, conduit, Density, velocity, 4.6e-5).PressureGradient;
+                            double expected = PackageFriction.Evaluate(curve, conduit, Density, velocity, 4.6e-5, method).PressureGradient;
                             double force = Force(model.Evaluate(Context(rheology, geometry, velocity)), geometry);
                             Assert.That(force, Is.EqualTo(expected).Within(0.01).Percent, $"{rheology.Law.GetType().Name}, {geometry}, u = {velocity}");
                         }
@@ -220,8 +220,9 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         [Test]
         public void NewtonianLimitMatchesNewtonianWallFrictionInLaminarAndTurbulentFlow()
         {
+            // The Newtonian law always uses the method of Reed and Pilehvari
             var rheology = new NewtonianRheology(0.02);
-            var generalized = new GeneralizedNewtonianWallFriction();
+            var generalized = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.ReedPilehvari };
             var newtonian = new NewtonianWallFriction();
             Assert.Multiple(() =>
             {
@@ -231,13 +232,13 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 // laminar annulus: the narrow slot against Lamb's exact solution, within 2 % at D_i/D_o = 0.59
                 Assert.That(Force(generalized.Evaluate(Context(rheology, FlowGeometry.Annulus, 0.2)), FlowGeometry.Annulus),
                     Is.EqualTo(Force(newtonian.Evaluate(Context(rheology, FlowGeometry.Annulus, 0.2)), FlowGeometry.Annulus)).Within(2).Percent);
-                // turbulent, smooth walls: Dodge–Metzner at n′ = 1 (Prandtl–Kármán) against Colebrook–White
+                // turbulent, smooth walls: both laws take the Reed–Pilehvari factor at n′ = 1 on D_eff
                 foreach (FlowGeometry geometry in new[] { FlowGeometry.Pipe, FlowGeometry.Annulus })
                 {
                     WallShearStresses a = generalized.Evaluate(Context(rheology, geometry, 6.0, 0.0));
                     WallShearStresses b = newtonian.Evaluate(Context(rheology, geometry, 6.0, 0.0));
                     Assert.That(a.Regime, Is.EqualTo(FlowRegime.Turbulent), $"{geometry}");
-                    Assert.That(Force(a, geometry), Is.EqualTo(Force(b, geometry)).Within(3).Percent, $"{geometry}");
+                    Assert.That(Force(a, geometry), Is.EqualTo(Force(b, geometry)).Within(1e-4).Percent, $"{geometry}");
                 }
             });
         }
@@ -299,13 +300,16 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                     {
                         WallShearStresses moving = model.Evaluate(Moving(rheology, u, v));
                         Assert.That(moving.Regime, Is.EqualTo(FlowRegime.Turbulent), $"{rheology.GetType().Name}, u = {u}, V = {v}");
-                        Assert.That(moving.InnerWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u - v)).InnerWall).Within(1e-9).Percent, $"{rheology.GetType().Name}, string, u = {u}, V = {v}");
-                        Assert.That(moving.OuterWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u)).OuterWall).Within(1e-9).Percent, $"{rheology.GetType().Name}, hole, u = {u}, V = {v}");
+                        // The turbulence weight 1 − (f_L/f)¹² of the blend is within 10⁻⁷ of 1 here
+                        Assert.That(moving.InnerWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u - v)).InnerWall).Within(1e-5).Percent, $"{rheology.GetType().Name}, string, u = {u}, V = {v}");
+                        Assert.That(moving.OuterWall, Is.EqualTo(model.Evaluate(Context(rheology, FlowGeometry.Annulus, u)).OuterWall).Within(1e-5).Percent, $"{rheology.GetType().Name}, hole, u = {u}, V = {v}");
                     }
-                // the Newtonian law takes one friction factor at the mean relative velocity for both walls: close, not equal
+                // the Newtonian law takes one friction factor at the mean relative velocity for both walls: close, not equal. It
+                // always uses the method of Reed and Pilehvari
                 var water = new NewtonianRheology(0.005);
+                var reedPilehvari = new GeneralizedNewtonianWallFriction { Method = ConduitFrictionMethod.ReedPilehvari };
                 foreach (var (u, v) in new[] { (5.0, 1.0), (5.0, -1.0), (-4.0, 2.0) })
-                    Assert.That(Force(model.Evaluate(Moving(water, u, v, roughness: 0.0)), FlowGeometry.Annulus),
+                    Assert.That(Force(reedPilehvari.Evaluate(Moving(water, u, v, roughness: 0.0)), FlowGeometry.Annulus),
                         Is.EqualTo(Force(newtonian.Evaluate(Moving(water, u, v, roughness: 0.0)), FlowGeometry.Annulus)).Within(5).Percent, $"u = {u}, V = {v}");
             });
         }

@@ -529,7 +529,7 @@ $$
 =\frac{\rho(p)\,V^{n+1}-\rho^nV^n}{\Delta t}
 $$
 
-$\omega_b=\rho_{end}A_{end}$ converts an end velocity into a mass rate, and $V$ is the node's storage volume. A single node is solved by a fixed point on $p$. Nodes joined by links form a cluster (`Network/NodeClusterSolver.cs`). A cluster is solved by Newton's method, with the step limited to keep the pressures positive and halved when the residual grows.
+$\omega_b=\rho_{end}A_{end}$ converts an end velocity into a mass rate, and $V$ is the node's storage volume. A single node is solved by a fixed point on $p$. Nodes joined by links form a cluster (`Network/NodeClusterSolver.cs`). A cluster is solved by Newton's method, with the step limited to keep the pressures positive and halved when the residual grows or when it turns back the previous step (the two-cycle of Newton's method around the square-root law of an orifice near zero flow).
 
 **Links** (`Network/HydraulicLink.cs`) are quasi-steady and have no inertia. A link carries the rate of its element at the two node pressures, corrected for the head between them:
 
@@ -599,10 +599,10 @@ $$
 - The flow keeps a radial gap of at least 12.7 mm.
 - The walls may move with velocities $V_i$ (the string surface) and $V_o=0$, so the stresses depend on the velocity relative to the walls. The string moves only in mode `OneWay` (section 3.10), which gives clinging, surge and swab.
 
-**Newtonian fluid** (`SubModels/WallFriction/NewtonianWallFriction.cs`). The Reynolds number uses the mean wall velocity:
+**Newtonian fluid** (`SubModels/WallFriction/NewtonianWallFriction.cs`). The Reynolds number uses the mean wall velocity and the effective diameter of Reed and Pilehvari for $n=1$, $D_{eff}=D$ in a pipe and $\tfrac23D_h$ in an annulus:
 
 $$
-Re=\frac{\rho\,\lvert u-\bar V\rvert\,D_h}{\mu},\qquad \bar V=\frac{D_iV_i+D_oV_o}{D_i+D_o}
+Re=\frac{\rho\,\lvert u-\bar V\rvert\,D_{eff}}{\mu},\qquad \bar V=\frac{D_iV_i+D_oV_o}{D_i+D_o}
 $$
 
 - **Laminar pipe:** $\tau_o=8\mu\,(u-V_o)/D$.
@@ -613,16 +613,17 @@ u(r)=V_o+(V_i-V_o)\frac{\ln(b/r)}{\Lambda}+\frac{G}{4\mu}\left[b^2-r^2-(b^2-a^2)
 $$
 
   $G$ follows from the mean velocity $u$. The stresses are $\tau_i=\mu\,u'(a)$ and $\tau_o=-\mu\,u'(b)$.
-- **Turbulent ($Re\ge4000$):** the Darcy factor $f$ from Colebrook–White on the hydraulic diameter, solved by Newton's method from the Swamee–Jain estimate:
+- **Friction factor:** the Fanning factor $f$ of Reed and Pilehvari for $n=1$ (below) with the relative roughness $\varepsilon/D_{eff}$, and $f_L=16/Re$. The flow is laminar while $f\,Re\le16.1$ ($Re\le2100$ in a pipe).
+- **Stresses:** with $w=1-(f_L/f)^{12}$ the turbulent share of the blend and $s=u-V$ the slip at each wall,
 
 $$
-\frac{1}{\sqrt f}=-2\log_{10}\left(\frac{\varepsilon}{3.7\,D_h}+\frac{2.51}{Re\sqrt f}\right),\qquad
-\tau_o=\frac f8\rho\,(u-V_o)\lvert u-V_o\rvert,\qquad \tau_i=\frac f8\rho\,(u-V_i)\lvert u-V_i\rvert
+\tau_o=(1-w)\frac{f}{f_L}\tau_{o,lam}+w\,\frac f2\rho\,s_o\lvert s_o\rvert,\qquad
+\tau_i=(1-w)\frac{f}{f_L}\tau_{i,lam}+w\,\frac f2\rho\,s_i\lvert s_i\rvert
 $$
 
-- **Transition ($2100<Re<4000$):** $\tau=(1-w)\,\tau_{lam}+w\,\tau_{turb}$, with $w=(Re-2100)/1900$.
+  Laminar flow ($f=f_L$) keeps the exact stresses above. With the walls at rest, the friction in a pipe is $f\rho u^2/2$ at every Reynolds number. In turbulent flow ($w\to1$) each wall drags the fluid at its own relative velocity.
 
-**Generalised Newtonian fluids** (`SubModels/WallFriction/GeneralizedNewtonianWallFriction.cs`). The laws come from the package `OSDC.DotnetLibraries.Drilling.Rheology`. An annulus is treated as a narrow slot of gap $h=(D_o-D_i)/2$, and $v$ is the velocity relative to the walls: $v=u-V_o$ for walls at the same velocity, and the moving string is treated below.
+**Generalised Newtonian fluids** (`SubModels/WallFriction/GeneralizedNewtonianWallFriction.cs`). The laws come from the package `OSDC.DotnetLibraries.Drilling.Rheology`, with its method of Reed and Pilehvari (`ConduitFrictionMethod.ReedPilehvari`). In laminar flow an annulus is treated as a narrow slot of gap $h=(D_o-D_i)/2$, and $v$ is the velocity relative to the walls: $v=u-V_o$ for walls at the same velocity, and the moving string is treated below.
 - **Laminar flow:** the Rabinowitsch–Mooney relation between the nominal wall shear rate and the wall stress $\tau_w$:
 
 $$
@@ -631,20 +632,14 @@ $$
 $$
 
   The flow-behaviour index is $n'=d\ln\tau_w/d\ln\dot\gamma_N$. The laminar pressure gradient is $G_L=4\tau_w/D_h$.
-- **Reynolds number and regime:** the Metzner–Reed Reynolds number, $Re'=8\rho v^2/\tau_w$ in a pipe and $12\rho v^2/\tau_w$ in a slot. The regime limits are Guillot's:
+- **Reynolds number:** $Re'=8\rho v^2/\tau_w$ in pipes and annuli alike, with $\tau_w$ the laminar wall stress. It treats an annulus as a pipe of the effective diameter $D_{eff}=D_h\,2n'/(2n'+1)$ ($D_{eff}=D\,4n'/(3n'+1)$ in a pipe).
+- **Friction factor:** the Fanning factors of Reed and Pilehvari, with $m=\max(n',0.1)$: laminar $f_L=16/Re'$, transitional $f_{Tr}=C(m)\,Re'^2$ with $C=9.4\times10^{-9}/(4.767-2.167\,m)^2$, and turbulent from the Dodge–Metzner correlation with roughness:
 
 $$
-Re_L=3250-1150\,n',\qquad Re_T=4150-1150\,n'
+\frac{1}{\sqrt{f_T}}=-4\log_{10}\left(0.27\frac{\varepsilon}{D_{eff}}+10^{0.1/m^{1.2}}\left(Re'f_T^{\,1-m/2}\right)^{-1/m^{0.75}}\right)
 $$
 
-- **Turbulent flow:** the Dodge–Metzner correlation in the Reed–Pilehvari form, with roughness, for the Fanning factor $f$ and $m=\max(n',0.2)$:
-
-$$
-\frac{1}{\sqrt f}=-4\log_{10}\left(0.27\frac{\varepsilon}{D_h}+10^{0.1/m^{1.2}}\left(Re'f^{\,1-m/2}\right)^{-1/m^{0.75}}\right),\qquad
-G_T=\frac{2f\rho v^2}{D_h}
-$$
-
-- **Transition:** $G=G_L+w\,\max(0,G_T-G_L)$, with $w=\mathrm{clamp}\left((Re'-Re_L)/(Re_T-Re_L),0,1\right)$. $G_T$ is evaluated at $\max(Re',Re_T)$.
+  They are joined by the Churchill blend $f=\left(f_L^{12}+(f_{Tr}^{-8}+f_T^{-8})^{-3/2}\right)^{1/12}$, so the friction is smooth and never below the laminar one. The flow is laminar while $f\,Re'\le16.1$ and turbulent once $f$ is within 1 % of $f_T$. The turbulence weight is $w=1-(f_L/f)^{12}$, and the pressure gradient $G=2f\rho v^2/D_h$.
 - **Wall stresses.** Both walls carry $\tau_w=D_hG/4$, so for walls at rest the total friction is that of the correlations, but its split between the string and the hole is approximate.
 - **Moving string.** The friction is first evaluated at $v=u-V_c$, where $k$ is the laminar clinging constant of the annulus:
 
@@ -653,14 +648,19 @@ V_c=V_o+k\,(V_i-V_o),\qquad k=-\frac{1}{2\ln\kappa}-\frac{\kappa^2}{1-\kappa^2},
 $$
 
   - With no pressure gradient, a string moving at $V$ drags a Newtonian fluid along at the mean velocity $kV$. The laminar rule is therefore exact for a Newtonian fluid, apart from the slot approximation, and an approximation for other fluids.
-  - Laminar flow keeps this stress $\tau_c$ on both walls. Otherwise each wall also drags the fluid at its own relative velocity, with $w$ the turbulence weight of the flow at $u-V_c$ and $\tau_w(v)$ the stress above at the velocity $v$:
+  - Laminar flow keeps this stress $\tau_c$ on both walls. Otherwise each wall also drags the fluid at its own relative velocity, with $\tau_w(v)$ the stress above at the velocity $v$ and the weight $w_s=\max\left(0,(w-w_0)/(1-w_0)\right)$, where $w$ is the turbulence weight of the flow at $u-V_c$ and $w_0=1-(16/16.1)^{12}\approx0.072$ its value at the start of the transition:
 
 $$
-\tau_i=(1-w)\,\tau_c+w\,\tau_w(u-V_i),\qquad \tau_o=(1-w)\,\tau_c+w\,\tau_w(u-V_o)
+\tau_i=(1-w_s)\,\tau_c+w_s\,\tau_w(u-V_i),\qquad \tau_o=(1-w_s)\,\tau_c+w_s\,\tau_w(u-V_o)
 $$
 
   - The factors for eccentricity and rotation use $Re'$, $n'$ and $w$ of the flow at $u-V_c$.
 - **Regularisation.** Below 1 cm/s the stress falls linearly to zero. A yield-stress fluid at rest therefore creeps slowly instead of standing.
+
+**Faster friction for developers** (`SubModels/WallFriction/WallFrictionMethod.cs`). `WallFrictionMethod.Default` selects the method of the generalised Newtonian law; it is not a setting of the simulation, and the Newtonian law always uses Reed and Pilehvari. Set it to `ConduitFrictionMethod.HydraulicDiameter` and rebuild to get the faster friction used up to Rheology 1.2.0:
+- **Friction:** the Metzner–Reed number $Re'=8\rho v^2/\tau_w$ in a pipe and $12\rho v^2/\tau_w$ in a slot, the Dodge–Metzner factor with the roughness on $D_h$, Guillot's limits $Re_L=3250-1150\,n'$ and $Re_T=4150-1150\,n'$, and $G=G_L+w\max(0,G_T-G_L)$ with $w$ linear in $Re'$ between them. The walls of a moving string are evaluated separately as soon as $w>0$, and $\mu'=\rho\lvert v\rvert D_h/Re'$.
+- It is faster because the turbulent factor, an iterative solve, is only needed above $Re_L$, while the Churchill blend needs it from $Re'\approx1000$. With a mud, the hydraulics took 1.3–1.8 instead of 3.5–3.8 ms per step at 0.01 m³/s, and the whole outer step 10–20 % less (measured December 2026).
+- The tests that check one method set it on the law they test, so the test suite passes with either default.
 
 **Tool joints.** The expansion and contraction at each joint are spread along the pipe, $K_d=n_j\,K(\sigma)$:
 
@@ -675,7 +675,7 @@ $n_j$ is the number of joints per metre and $D_j$ the joint outer diameter. In t
   - the eccentricity $e=\min\left(r/((D_o-D_i)/2),1\right)$, with $r=\sqrt{X^2+Y^2}$ the offset of the pipe from the hole axis given by the mechanics;
   - the diameter ratio $\kappa=D_i/D_o$;
   - the angular velocity $\Omega$ of the wetted surface: the sleeve where there is one, otherwise the pipe;
-  - $Re'$, $n'$, the turbulence weight $w$ and the apparent viscosity $\mu'=\rho\lvert v\rvert D_h/Re'$, all from the friction law.
+  - $Re'$, $n'$, the turbulence weight $w$ and the apparent viscosity at the wall $\mu'=\tau_w/(8\lvert v\rvert/D_{eff})=\rho\lvert v\rvert D_{eff}/Re'$, all from the friction law.
 - **Eccentricity.** Haciislamoglu and Langlinais (laminar) and Haciislamoglu and Cartalos (turbulent), with $n=\mathrm{clamp}(n',0.4,1)$:
 
 $$
@@ -851,7 +851,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 |---|---|
 | `GroundworkTests` | The PVT polynomial, its guard and its inversion; the hydrostatic march: $\rho g\,\mathrm{TVD}$ in a deviated well, the exponential solution at constant compressibility, fourth order in the step; the ECD uses gauge pressure; flow-rate set points at suction conditions |
 | `SingleConduitTests` | A fluid at rest stays at rest; a pressure step arrives after $L/c$ and reflects with the right sign at closed and pressure ends; the Joukowsky surge of an instant valve closure; laminar (Hagen–Poiseuille) and turbulent (Darcy–Weisbach with Colebrook–White) steady states, with an error that decreases with the grid spacing; the mass balance of a pipe being filled; no damping at Courant number 1 and first-order damping in $\Delta s$ otherwise; the CFL limit and the sub-steps; steady flow along a temperature gradient; reflection and transmission at an area change |
-| `NewtonianWallFrictionTests` | $8\mu u/D$; Colebrook–White; the transition blend; the laminar annulus of Lamb; Darcy–Weisbach in the annulus; Couette–Poiseuille with a moving inner wall |
+| `NewtonianWallFrictionTests` | $8\mu u/D$; Reed–Pilehvari in turbulent pipe flow and its transition blend; the laminar annulus of Lamb; Reed–Pilehvari on $D_{eff}$ in the annulus; Couette–Poiseuille with a moving inner wall |
 | `NonNewtonianFrictionTests` | Buckingham–Reiner for Bingham pipe flow; Herschel–Bulkley and Quemada reference cases in pipes and annuli; a yield stress holds a static column up to $4\tau_yL/D$; no jump of the wall stress across regimes; the Newtonian limit; fits per pressure and temperature with each of the five laws, and their interpolation; the same losses with the Herschel–Bulkley, Robertson–Stiff and Quemada fits of one mud; with a moving string: the clinging of the exact laminar Newtonian solution, the stress of each wall in turbulent flow, and no jump across regimes |
 | `UTubeTests` | Steady circulation against the march and the ECD; pump start and stop, with the pit balance; trapped pressure; reverse flow; convergence of the node clusters |
 | `DrillStringInteriorTests` | The geometry; SPP against the march; the travel time; the Joukowsky bound on a pump stop; the lumped laws; the inverse of the orifice law; continuity of the tool losses |
@@ -877,10 +877,10 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 Methods and correlations named in the text:
 - **Transients and column separation:** E. B. Wylie and V. L. Streeter, *Fluid Transients in Systems*, Prentice Hall, 1993.
 - **Non-Newtonian Reynolds number:** A. B. Metzner and J. C. Reed, "Flow of non-Newtonian fluids: correlation of the laminar, transition, and turbulent-flow regions", *AIChE Journal* 1(4), 1955.
-- **Turbulent friction of non-Newtonian fluids:**
+- **Transitional and turbulent friction, Newtonian and non-Newtonian:**
   - D. W. Dodge and A. B. Metzner, "Turbulent flow of non-Newtonian systems", *AIChE Journal* 5(2), 1959;
-  - T. D. Reed and A. A. Pilehvari, "A new model for laminar, transitional, and turbulent flow of drilling muds", SPE 25456, 1993.
-- **Regime limits:** D. Guillot, "Rheology of well cement slurries", in E. B. Nelson (ed.), *Well Cementing*, Elsevier, 1990.
+  - T. D. Reed and A. A. Pilehvari, "A new model for laminar, transitional, and turbulent flow of drilling muds", SPE 25456, 1993: the effective diameter, the transitional factor and the blend.
+- **Regime limits of the faster method:** D. Guillot, "Rheology of well cement slurries", in E. B. Nelson (ed.), *Well Cementing*, Elsevier, 1990.
 - **Eccentric annuli:**
   - M. Haciislamoglu and J. Langlinais, "Non-Newtonian flow in eccentric annuli", *Journal of Energy Resources Technology* 112(3), 1990;
   - M. Haciislamoglu and U. Cartalos, "Practical pressure loss predictions in realistic annular geometries", SPE 28304, 1994.
