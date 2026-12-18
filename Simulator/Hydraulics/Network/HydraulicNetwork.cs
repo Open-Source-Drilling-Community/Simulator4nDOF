@@ -16,6 +16,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // attached), or together with the other nodes of their cluster by Newton (joined by links)
         private readonly HydraulicNode[] simpleNodes;
         private readonly NodeClusterSolver[] clusters;
+        // Stage 11: carries the composition after each step; null with a single fluid
+        private readonly CompositionTransport? transport;
 
         /// <summary>A network of conduit branches and nodes, without lumped elements.</summary>
         /// <param name="branches">Conduit branches.</param>
@@ -72,11 +74,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             ValidateTopology();
             // Sort the nodes into those solved alone and the clusters that links join (union-find)
             (simpleNodes, clusters) = BuildClusters();
+            // Stage 11: several fluids, so the branches carry a composition that the network moves from step to step
+            ConduitBranch? carrier = this.branches.FirstOrDefault(branch => branch.CarriesComposition);
+            if (carrier != null)
+            {
+                if (this.branches.Any(branch => !branch.CarriesComposition || !ReferenceEquals(branch.Fluids, carrier.Fluids)))
+                    throw new ArgumentException("Every branch of a network must carry the same fluids.");
+                transport = new CompositionTransport(carrier.Fluids!, this.branches, this.nodes, this.links);
+            }
             // Derived quantities of the initial state: link rates, node storage and external rates, time
             if (synchronize)
+            {
                 Synchronize(startTime);
+            }
             else
+            {
                 Time = startTime;
+                // The nodes keep their composition; new ones start from their first branch end
+                transport?.Adopt();
+            }
         }
 
         /// <summary>Conduit branches.</summary>
@@ -147,6 +163,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // reset
             foreach (HydraulicNode node in nodes)
                 node.Synchronize(time);
+            // Stage 11: the batches take the masses of the state, the nodes the composition of their first branch end
+            transport?.Initialize();
+        }
+
+        /// <summary>Number of fluids the network carries (stage 11); 1 with a single fluid.</summary>
+        public int FluidCount => transport?.FluidCount ?? 1;
+
+        /// <summary>
+        /// Mass of fluid <paramref name="fluid"/> in the network [kg] (stage 11): in the batches of the branches and the storage
+        /// of the nodes. With a single fluid, <see cref="Mass"/>.
+        /// </summary>
+        public double FluidMass(int fluid)
+        {
+            if (transport == null)
+                return fluid == 0 ? Mass : 0.0;
+            Span<double> masses = stackalloc double[transport.FluidCount];
+            transport.FluidMasses(masses);
+            return masses[fluid];
         }
 
         /// <summary>Largest time step at <see cref="TargetCourantNumber"/> for the current state: Cr·min(Δs/max(|u| + c)) [s].</summary>
@@ -168,6 +202,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (!(timeStep > 0.0) || double.IsInfinity(timeStep))
                 throw new ArgumentOutOfRangeException(nameof(timeStep), "The time step must be positive and finite.");
             double newTime = Time + timeStep;
+            transport?.BeginStep();
             // 0. Interval sources of a moving geometry (stage 6), from the volumes of the two levels
             foreach (ConduitBranch branch in branches)
                 branch.PrepareStep(timeStep);
@@ -197,6 +232,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // ...and the nodes their external mass, their cavity and, for link-only nodes, their pressure
             foreach (HydraulicNode node in nodes)
                 node.Commit(timeStep);
+            // 5. Stage 11: the composition moves with the masses the step carried
+            transport?.EndStep();
             Time = newTime;
         }
 

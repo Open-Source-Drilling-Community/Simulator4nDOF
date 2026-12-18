@@ -274,6 +274,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             return (1.0 - fraction) * TopNode!.Density + fraction * BottomNode!.Density;
         }
 
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> at an MD inside the segment (stage 11).</summary>
+        public double MassFractionAt(double measuredDepth, int fluid)
+        {
+            // Conduit: the batch found at that abscissa; lumped element: straight line between its two nodes
+            if (Branch != null)
+                return Branch.MassFractionAt(Abscissa(measuredDepth), fluid);
+            double fraction = Fraction(measuredDepth);
+            return (1.0 - fraction) * TopNode!.MassFraction(fluid) + fraction * BottomNode!.MassFraction(fluid);
+        }
+
         /// <summary>Velocity at an MD, positive in the direction of normal circulation [m/s].</summary>
         public double VelocityAt(double measuredDepth)
         {
@@ -682,6 +692,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>Pressure in the annulus at an MD, clamped to the annulus [Pa]; NaN without annulus.</summary>
         public double AnnulusPressureAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).PressureAt(measuredDepth);
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> inside the string at an MD (stage 11).</summary>
+        public double StringMassFractionAt(double measuredDepth, int fluid) => Find(StringPath, measuredDepth).MassFractionAt(measuredDepth, fluid);
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> in the annulus at an MD (stage 11); NaN without annulus.</summary>
+        public double AnnulusMassFractionAt(double measuredDepth, int fluid) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).MassFractionAt(measuredDepth, fluid);
 
         /// <summary>Velocity in the annulus at an MD, positive upwards [m/s]; NaN without annulus.</summary>
         public double AnnulusVelocityAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).VelocityAt(measuredDepth);

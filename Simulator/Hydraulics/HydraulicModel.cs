@@ -44,6 +44,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         private readonly Func<double, double> verticalDepthAt;
         // Mass in the network at the start [kg], the reference of the inventory balance
         private readonly double initialMass;
+        // Stage 11: the density of each fluid at pump-suction conditions [kg/m³] and the mass of each in the network at the start
+        // [kg]
+        private readonly double[] fluidSuctionDensity;
+        private readonly double[] initialFluidMass;
 
         /// <param name="configuration">Simulation configuration: drill string, fluid, depths, hydraulic options and the first set point.</param>
         /// <param name="trajectory">Trajectory, for the TVD at any MD.</param>
@@ -78,6 +82,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             verticalDepthAt = trajectory.VerticalDepthAt;
             // ρ at atmospheric pressure and the mud inlet temperature, the reference of the volumetric rates
             suctionDensity = SubModels.LiquidPvt.Density(HydraulicConventions.AtmosphericPressure, configuration.FluidTemperature);
+            fluidSuctionDensity = Enumerable.Range(0, SubModels.Fluids.Count)
+                .Select(k => k == 0 ? suctionDensity : SubModels.Fluids.Pvt(k).Density(HydraulicConventions.AtmosphericPressure, configuration.FluidTemperature))
+                .ToArray();
             // The configured wellhead pressure when one is given, otherwise atmospheric
             wellheadPressure = configuration.WellheadPressure > 0.0 ? configuration.WellheadPressure : HydraulicConventions.AtmosphericPressure;
             // Both boundary conditions start at the first set point: the pump at the mass rate ρ_suction·Q, the
@@ -118,6 +125,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             // simulation does not begin with a start-up transient
             Circulation.InitializeSteadyState(initialMassRate, StartTime);
             initialMass = Circulation.Network.Mass;
+            initialFluidMass = Enumerable.Range(0, FluidCount).Select(k => Circulation.Network.FluidMass(k)).ToArray();
         }
 
         /// <summary>Coupling mode with the mechanics.</summary>
@@ -173,7 +181,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// The external mass rate of the pump node, what the pump injects (positive into the well), divided by
         /// the suction density: the volume the pump displaces per second.
         /// </remarks>
-        public double FlowRateIn => Circulation.PumpNode.ExternalMassRate / suctionDensity;
+        /// <remarks>Stage 11: at the suction density of the fluid pumped.</remarks>
+        public double FlowRateIn => Circulation.PumpNode.ExternalMassRate / fluidSuctionDensity[PumpedFluid];
 
         /// <summary>Returns at the annulus outlet, at pump-suction conditions [m³/s].</summary>
         /// <remarks>
@@ -182,13 +191,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// downstream of it and also takes what the back-pressure pump injects at the top of the annulus, which is taken
         /// out here: the returns are what leaves the annulus.
         /// </remarks>
-        public double FlowRateOut => -(Circulation.OutletNode.ExternalMassRate + (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0)) / suctionDensity;
+        /// <remarks>Stage 11: at the suction density of what leaves the outlet node.</remarks>
+        public double FlowRateOut => -(Circulation.OutletNode.ExternalMassRate + (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0)) / SuctionDensityOf(Circulation.OutletNode);
 
         /// <summary>Pressure at the top of the annulus [Pa, absolute]: upstream of the MPD choke when there is one (stage 10).</summary>
         public double AnnulusOutletPressure => Circulation.AnnulusOutletNode.Pressure;
 
         /// <summary>Rate of the back-pressure pump at pump-suction conditions [m³/s]; 0 without an MPD choke (stage 10).</summary>
-        public double BackPressurePumpRate => (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0) / suctionDensity;
+        public double BackPressurePumpRate => (Circulation.BackPressurePumpNode?.ExternalMassRate ?? 0.0) / fluidSuctionDensity[PumpedFluid];
 
         /// <summary>The MPD choke (stage 10); null without one.</summary>
         public Network.LumpedElements.Choke? Choke => Circulation.ChokeLink?.Element as Network.LumpedElements.Choke;
@@ -203,7 +213,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                 throw new InvalidOperationException("A back-pressure pump needs an MPD choke.");
             if (!(flowRate >= 0.0) || double.IsInfinity(flowRate))
                 throw new ArgumentOutOfRangeException(nameof(flowRate), "The back-pressure pump rate must be non-negative and finite.");
-            backPressurePump.SetTarget(suctionDensity * flowRate, Time);
+            backPressurePump.SetTarget(fluidSuctionDensity[PumpedFluid] * flowRate, Time);
         }
 
         /// <summary>Pressure drop across the bit nozzles [Pa].</summary>
@@ -277,8 +287,21 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
         /// volume displaces when the stand lies below the outlet (stage 6 step 4).
         /// </remarks>
         /// <remarks>The back-pressure pump of an MPD choke also takes its mud from the pit.</remarks>
-        public double PitVolumeChange => (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass - (Circulation.BackPressurePumpNode?.CumulativeExternalMass ?? 0.0)
-                                          - Circulation.StringElementMass) / suctionDensity;
+        /// <remarks>Stage 11: each fluid at its own suction density.</remarks>
+        public double PitVolumeChange
+        {
+            get
+            {
+                if (FluidCount == 1)
+                    return (-Circulation.OutletNode.CumulativeExternalMass - Circulation.PumpNode.CumulativeExternalMass - (Circulation.BackPressurePumpNode?.CumulativeExternalMass ?? 0.0)
+                            - Circulation.StringElementMass) / suctionDensity;
+                double volume = 0.0;
+                for (int k = 0; k < FluidCount; k++)
+                    volume += (-Circulation.OutletNode.CumulativeExternalFluidMass(k) - Circulation.PumpNode.CumulativeExternalFluidMass(k)
+                               - (Circulation.BackPressurePumpNode?.CumulativeExternalFluidMass(k) ?? 0.0) - Circulation.StringElementFluidMass(k)) / fluidSuctionDensity[k];
+                return volume;
+            }
+        }
 
         /// <summary>
         /// Residual of the mass balance of the well since the start [kg]: M(t) − M⁰ − ∫(ṁ_pump + ṁ_outlet)dt − Σ ΔM_e
@@ -291,6 +314,72 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
 
         /// <summary>Mass in the well [kg].</summary>
         public double Mass => Circulation.Network.Mass;
+
+        // ------------------------------------------------------------------------------------------------
+        // Stage 11: several fluids
+        // ------------------------------------------------------------------------------------------------
+
+        /// <summary>Number of fluids: the drilling fluid and the additional fluids of the configuration.</summary>
+        public int FluidCount => SubModels.Fluids.Count;
+
+        /// <summary>The fluid the pumps take from the pits, 0 for the drilling fluid.</summary>
+        public int PumpedFluid { get; private set; }
+
+        /// <summary>Density of fluid <paramref name="fluid"/> at pump-suction conditions [kg/m³].</summary>
+        public double FluidSuctionDensity(int fluid) => fluidSuctionDensity[fluid];
+
+        /// <summary>
+        /// The pumps take fluid <paramref name="fluid"/> from now on, at the same volumetric set points: the pumped mass rate
+        /// changes at once with the suction density. The back-pressure pump of an MPD choke takes the same fluid.
+        /// </summary>
+        public void SetPumpedFluid(int fluid)
+        {
+            if (fluid < 0 || fluid >= FluidCount)
+                throw new ArgumentOutOfRangeException(nameof(fluid), $"There are {FluidCount} fluids.");
+            if (fluid == PumpedFluid)
+                return;
+            double factor = fluidSuctionDensity[fluid] / fluidSuctionDensity[PumpedFluid];
+            PumpedFluid = fluid;
+            double[] composition = SubModels.Fluids.Pure(fluid);
+            Circulation.PumpNode.SetExternalComposition(composition);
+            Circulation.BackPressurePumpNode?.SetExternalComposition(composition);
+            pump.Scale(factor);
+            backPressurePump?.Scale(factor);
+        }
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> in the well [kg].</summary>
+        public double FluidMassInWell(int fluid) => Circulation.Network.FluidMass(fluid);
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> pumped into the well since the start, by the pump and the back-pressure pump [kg].</summary>
+        public double PumpedFluidMass(int fluid) => Circulation.PumpNode.CumulativeExternalFluidMass(fluid) + (Circulation.BackPressurePumpNode?.CumulativeExternalFluidMass(fluid) ?? 0.0);
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> returned at the annulus outlet since the start [kg]: what left the annulus.</summary>
+        public double ReturnedFluidMass(int fluid) => -(Circulation.OutletNode.CumulativeExternalFluidMass(fluid) + (Circulation.BackPressurePumpNode?.CumulativeExternalFluidMass(fluid) ?? 0.0));
+
+        /// <summary>
+        /// Residual of the balance of fluid <paramref name="fluid"/> since the start [kg]: its mass in the well now, less the
+        /// mass at the start, what was pumped, what returned and what the events of a moving string booked. The transport
+        /// keeps it at round-off.
+        /// </summary>
+        public double FluidInventoryResidual(int fluid) =>
+            FluidMassInWell(fluid) - initialFluidMass[fluid] - PumpedFluidMass(fluid) + ReturnedFluidMass(fluid) - Circulation.EventFluidMass(fluid);
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> inside the string at an MD.</summary>
+        public double StringMassFractionAt(double measuredDepth, int fluid) => Circulation.StringMassFractionAt(measuredDepth, fluid);
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> in the annulus at an MD.</summary>
+        public double AnnulusMassFractionAt(double measuredDepth, int fluid) => Circulation.AnnulusMassFractionAt(measuredDepth, fluid);
+
+        /// <summary>Suction density of what flows through a node: that of its composition at pump-suction conditions [kg/m³].</summary>
+        private double SuctionDensityOf(Network.HydraulicNode node)
+        {
+            if (FluidCount == 1)
+                return suctionDensity;
+            double volume = 0.0;
+            for (int k = 0; k < FluidCount; k++)
+                volume += node.MassFraction(k) / fluidSuctionDensity[k];
+            return 1.0 / volume;
+        }
 
         /// <summary>Total volume of the vapour cavities, where the liquid column has separated [m³].</summary>
         /// <remarks>Cavities at the interior points of the branches (discrete vapour cavity model) plus those at the nodes.</remarks>
@@ -321,7 +410,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
             // outlet to the wellhead pressure plus the back pressure. Each ramp starts from the value it has now;
             // a target equal to the current one leaves a ramp in progress untouched, so calling this at every
             // outer step with the same set points changes nothing.
-            pump.SetTarget(suctionDensity * flowRate, Time);
+            pump.SetTarget(fluidSuctionDensity[PumpedFluid] * flowRate, Time);
             outlet.SetTarget(OutletPressure(surfaceBackPressure), Time);
         }
 

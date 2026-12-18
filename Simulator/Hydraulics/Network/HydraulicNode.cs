@@ -1,4 +1,5 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditions;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Composition;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
@@ -46,6 +47,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private double ownVerticalDepth = double.NaN;
         private double ownPressure = double.NaN;
         private double nextOwnPressure = double.NaN;
+
+        // Stage 11, composition (null with a single fluid): what flows through the node, the mass of each fluid its storage
+        // holds and their composition, what a mass-rate condition injects (null: the node's own), and the mass of each fluid
+        // exchanged with the outside
+        private FluidSet? fluids;
+        private double[]? composition;
+        private double[]? storedFluidMass;
+        private double[]? storageComposition;
+        private double[]? externalComposition;
+        private double[]? cumulativeExternalFluidMass;
 
         // Vapour cavity at the node: volume and growth rate, current and new level
         private double cavityRate;
@@ -200,7 +211,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Density at the node [kg/m³], at the current level: that of the first branch end.</summary>
         public double Density => ends.Count > 0
             ? ends[0].Branch.Density[ends[0].End == FlowPathEnd.Outlet ? ends[0].Branch.IntervalCount : 0]
-            : ownPvt?.Density(ownPressure, ownTemperature) ?? double.NaN;
+            : fluids != null ? fluids.Density(ownPressure, ownTemperature, composition) : ownPvt?.Density(ownPressure, ownTemperature) ?? double.NaN;
+
+        /// <summary>
+        /// Density of the fluid the storage holds at the current level [kg/m³]: the reference of the storage term. That of the
+        /// first branch end with a single fluid; with several (stage 11), that of the storage's own composition.
+        /// </summary>
+        internal double StorageReferenceDensity => fluids == null ? Density : fluids.Density(Pressure, Temperature, storageComposition);
 
         /// <summary>Temperature at the node [K], at the current level: that of the first branch end.</summary>
         public double Temperature => ends.Count > 0 ? ends[0].Branch.EndTemperature(ends[0].End) : ownTemperature;
@@ -211,13 +228,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Density of the fluid at the node at a trial pressure [kg/m³].</summary>
         internal double DensityAt(double pressure) => ends.Count > 0
             ? ends[0].Branch.EndDensity(ends[0].End, pressure)
-            : ownPvt!.Density(pressure, ownTemperature);
+            : fluids != null ? fluids.Density(pressure, ownTemperature, composition) : ownPvt!.Density(pressure, ownTemperature);
 
         /// <summary>
         /// Mass held by the storage volume at the current level, less the liquid that a vapour cavity displaces
         /// from the node and the branch ends there [kg].
         /// </summary>
-        public double StorageMass => (EffectiveStorageVolume > 0.0 || CavityVolume > 0.0) ? Density * (EffectiveStorageVolume - CavityVolume) : 0.0;
+        public double StorageMass => (EffectiveStorageVolume > 0.0 || CavityVolume > 0.0) ? StorageReferenceDensity * (EffectiveStorageVolume - CavityVolume) : 0.0;
 
         /// <summary>Vapour pressure at the node [Pa], the floor of its pressure.</summary>
         public double VapourPressure => ends.Count > 0 ? ends[0].Branch.VapourPressure : HydraulicConventions.DefaultVapourPressure;
@@ -329,7 +346,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Density at the trial pressure and its pressure derivative, from the first branch end, or from the
             // node's own fluid when no branch end is attached
             double density, densityPressureDerivative;
-            if (ends.Count > 0)
+            if (fluids != null)
+            {
+                // Stage 11: the fluid the storage holds
+                LiquidPvtState stored = fluids.Evaluate(trialPressure, Temperature, storageComposition);
+                density = stored.Density;
+                densityPressureDerivative = stored.DensityPressureDerivative;
+            }
+            else if (ends.Count > 0)
             {
                 var (branch, end) = ends[0];
                 density = branch.EndDensity(end, trialPressure);
@@ -348,6 +372,115 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 return (EffectiveStorageVolume * (density - oldDensity) / timeStep, EffectiveStorageVolume * densityPressureDerivative / timeStep);
             // A volume that changes over the step (stage 6): (ρ(p)·V^n+1 − ρ_old·V^n)/Δt, and V^n+1·(∂ρ/∂p)/Δt
             return ((next * density - EffectiveStorageVolume * oldDensity) / timeStep, next * densityPressureDerivative / timeStep);
+        }
+
+        // ------------------------------------------------------------------------------------------------
+        // Composition (stage 11), kept by the network's CompositionTransport
+        // ------------------------------------------------------------------------------------------------
+
+        /// <summary>True when the node carries a composition: the simulation has several fluids.</summary>
+        internal bool CarriesComposition => composition != null;
+
+        /// <summary>
+        /// Starts the composition of the node: what flows through it and what its storage holds, with the storage mass of the
+        /// current state. The cumulative external masses of the fluids restart from zero.
+        /// </summary>
+        internal void InitializeComposition(FluidSet fluidSet, ReadOnlySpan<double> initial)
+        {
+            fluids = fluidSet;
+            composition = initial.ToArray();
+            storageComposition = initial.ToArray();
+            double stored = StorageMass;
+            storedFluidMass = new double[fluidSet.Count];
+            for (int k = 0; k < fluidSet.Count; k++)
+                storedFluidMass[k] = stored * initial[k];
+            cumulativeExternalFluidMass = new double[fluidSet.Count];
+            if (externalComposition != null && externalComposition.Length != fluidSet.Count)
+                throw new InvalidOperationException($"Node '{Name}': the injected composition has {externalComposition.Length} mass fractions for {fluidSet.Count} fluids.");
+        }
+
+        /// <summary>
+        /// Gives the storage a new composition and the mass it holds at the current state, after an event of a moving string
+        /// changed what it holds (stage 6); the change is booked by the caller.
+        /// </summary>
+        internal void RebaseStorage(ReadOnlySpan<double> stored)
+        {
+            if (fluids == null)
+                return;
+            stored.CopyTo(storageComposition);
+            double mass = StorageMass;
+            for (int k = 0; k < stored.Length; k++)
+                storedFluidMass![k] = mass * stored[k];
+        }
+
+        /// <summary>
+        /// Composition of what a mass-rate condition injects into the node (stage 11), for example the fluid the pump takes
+        /// from the pits: mass fractions, one per fluid. Null injects the composition that flows through the node.
+        /// </summary>
+        public void SetExternalComposition(IReadOnlyList<double>? massFractions)
+        {
+            if (massFractions == null)
+            {
+                externalComposition = null;
+                return;
+            }
+            if (massFractions.Any(w => !(w >= 0.0) || w > 1.0) || Math.Abs(massFractions.Sum() - 1.0) > 1e-9)
+                throw new ArgumentException("The mass fractions must lie in [0, 1] and sum to 1.", nameof(massFractions));
+            if (fluids != null && massFractions.Count != fluids.Count)
+                throw new ArgumentException($"The composition needs {fluids.Count} mass fractions.", nameof(massFractions));
+            externalComposition = massFractions.ToArray();
+        }
+
+        /// <summary>Mass fraction of fluid <paramref name="fluid"/> in what flows through the node; fluid 0 alone with a single fluid.</summary>
+        public double MassFraction(int fluid) => composition == null ? (fluid == 0 ? 1.0 : 0.0) : composition[fluid];
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> that entered the node from the outside since the state was set [kg]; negative when it left.</summary>
+        public double CumulativeExternalFluidMass(int fluid) =>
+            cumulativeExternalFluidMass == null ? (fluid == 0 ? CumulativeExternalMass : 0.0) : cumulativeExternalFluidMass[fluid];
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> held by the storage of the node [kg].</summary>
+        public double StoredFluidMass(int fluid) => storedFluidMass == null ? (fluid == 0 ? StorageMass : 0.0) : storedFluidMass[fluid];
+
+        /// <summary>What flows through the node.</summary>
+        internal Span<double> CompositionSpan => composition;
+
+        /// <summary>
+        /// What the storage holds: the mass fractions of its stored masses (kept when it holds none). A node without
+        /// storage volume only stores the round-off of its mass balance, masses that can have either sign: the fractions
+        /// are taken from the positive masses alone, so that they stay in [0, 1]; the same fractions book what the
+        /// storage gives back, so the mass of each fluid still balances.
+        /// </summary>
+        internal ReadOnlySpan<double> StorageCompositionSpan
+        {
+            get
+            {
+                double total = 0.0;
+                for (int k = 0; k < storedFluidMass!.Length; k++)
+                    total += Math.Max(storedFluidMass[k], 0.0);
+                if (total > 0.0)
+                {
+                    for (int k = 0; k < storedFluidMass.Length; k++)
+                        storageComposition![k] = Math.Max(storedFluidMass[k], 0.0) / total;
+                }
+                return storageComposition;
+            }
+        }
+
+        /// <summary>What a mass-rate condition injects, null for the node's own composition.</summary>
+        internal double[]? ExternalComposition => externalComposition;
+
+        /// <summary>Adds masses of the fluids to the storage (negative: taken from it) [kg].</summary>
+        internal void AddStoredFluidMass(double mass, ReadOnlySpan<double> massFractions)
+        {
+            for (int k = 0; k < massFractions.Length; k++)
+                storedFluidMass![k] += mass * massFractions[k];
+        }
+
+        /// <summary>Adds an exchange with the outside to the cumulative masses of the fluids (positive into the node) [kg].</summary>
+        internal void AddExternalFluidMass(double mass, ReadOnlySpan<double> massFractions)
+        {
+            for (int k = 0; k < massFractions.Length; k++)
+                cumulativeExternalFluidMass![k] += mass * massFractions[k];
         }
 
         /// <summary>Records the external rate of the new level, once its pressure is solved.</summary>
@@ -374,7 +507,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         internal void Solve(double time, double timeStep)
         {
             // Density of the current level, the reference of the storage term
-            double oldDensity = Density;
+            double oldDensity = StorageReferenceDensity;
             if (HasPrescribedPressure)
             {
                 // Pressure node: the pressure is given

@@ -1,6 +1,7 @@
 using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.Simulator.DataModel;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Composition;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
@@ -37,8 +38,22 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                     (IRheologyProvider)RheologyProviderFromFits.FromFlowCurve(configuration.DrillingFluidDescription?.FlowCurve, configuration.HydraulicRheologyModel),
                     (IWallFrictionModel)new GeneralizedNewtonianWallFriction())
             };
+            // Stage 11: the other fluids, each with its own PVT law and its own rheology of the same kind as the drilling fluid's
+            var additionalFluids = new List<HydraulicFluid>();
+            for (int k = 0; k < (configuration.HydraulicAdditionalFluids?.Count ?? 0); k++)
+            {
+                ModelShared.DrillingFluidDescription description = configuration.HydraulicAdditionalFluids![k]
+                    ?? throw new InvalidOperationException($"Additional fluid {k + 1} has no description.");
+                PolynomialPvtCoefficients fluidCoefficients = DrillingFluidPvt.ResolveCoefficients(description)
+                    ?? throw new InvalidOperationException($"Additional fluid {k + 1} has no complete PVT parameters.");
+                IRheologyProvider fluidRheology = configuration.HydraulicRheologyModel == HydraulicRheologyModel.Newtonian
+                    ? new ConstantRheologyProvider(new NewtonianRheology(configuration.HydraulicViscosity))
+                    : RheologyProviderFromFits.FromFlowCurve(description.FlowCurve, configuration.HydraulicRheologyModel);
+                additionalFluids.Add(new HydraulicFluid($"fluid {k + 1}", new PolynomialPvt(fluidCoefficients), fluidRheology));
+            }
             return new HydraulicSubModels
             {
+                AdditionalFluids = additionalFluids,
                 // Liquid density from the polynomial law
                 LiquidPvt = new PolynomialPvt(coefficients),
                 // Sound speed of the liquid from the same law, c = (∂ρ/∂p)_T^−½, with rigid walls

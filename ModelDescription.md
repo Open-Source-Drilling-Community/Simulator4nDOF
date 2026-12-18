@@ -422,7 +422,7 @@ The transient hydraulic model computes pressures, velocities and densities in th
 - the annulus up to the wellhead;
 - the open hole below the bit.
 
-It follows the method of characteristics of Cayeux [2] for one weakly compressible liquid, in one dimension along each conduit.
+It follows the method of characteristics of Cayeux [2] for weakly compressible liquids, in one dimension along each conduit: one liquid, or several carried with the flow without slip (section 3.11).
 - The code is in `Simulator/Hydraulics/`, and the paths in this section are relative to it.
 - `HydraulicModel.cs` is the facade that `Solver` calls.
 
@@ -534,7 +534,7 @@ $$
 =\frac{\rho(p)\,V^{n+1}-\rho^nV^n}{\Delta t}
 $$
 
-$\omega_b=\rho_{end}A_{end}$ converts an end velocity into a mass rate, and $V$ is the node's storage volume. A single node is solved by a fixed point on $p$. Nodes joined by links form a cluster (`Network/NodeClusterSolver.cs`). A cluster is solved by Newton's method, with the step limited to keep the pressures positive and halved when the residual grows.
+$\omega_b=\rho_{end}A_{end}$ converts an end velocity into a mass rate, and $V$ is the node's storage volume. A single node is solved by a fixed point on $p$. Nodes joined by links form a cluster (`Network/NodeClusterSolver.cs`). A cluster is solved by Newton's method, with the step limited to keep the pressures positive and halved when the residual grows. Near zero flow through a link with a quadratic law, such as the bit nozzles, Newton's method on the pressures swings from one side of the root to the other (on $\sqrt{|\Delta p|}$ a Newton step is $-2\Delta p$). When a step turns back against the previous one with more than half its length, half of it is taken.
 
 **Links** (`Network/HydraulicLink.cs`) are quasi-steady and have no inertia. A link carries the rate of its element at the two node pressures, corrected for the head between them:
 
@@ -746,11 +746,12 @@ The open hole starts at rest. The convective term is neglected. At $\dot m_0=0$ 
 | Stand-pipe pressure | pressure at the pump node: above the surface lines when they are modelled, otherwise at the top of the string interior (`TopOfStringPressure`) |
 | Bottom-hole pressure | pressure at the annulus side of the bit, $p_{N2}$ |
 | ECD at the bit | $(p_{N2}-p_{atm})/(g\,z_{N2})$ |
-| Flow in, flow out | pump and outlet mass rates divided by $\rho_s$: volume rates at suction conditions; the flow out leaves out the back-pressure pump |
+| Flow in, flow out | pump and outlet mass rates divided by $\rho_s$: volume rates at suction conditions; the flow out leaves out the back-pressure pump. With several fluids, $\rho_s$ is that of the pumped fluid for the flow in and of the composition at the outlet for the flow out |
 | Bit pressure drop | $p_{N1}-p_{N2}-\Delta p_m$: the nozzles and the float valve, without the motor |
 | Motor pressure drop and flow | $\Delta p_m$ and the mass rate through the motor (mode `TwoWay` with a motor) |
 | Annulus outlet pressure | pressure upstream of the choke; the outlet pressure without one |
-| Pit volume change | (mass returned − mass pumped − mass of the back-pressure pump − mass to fill new stands) / $\rho_s$ |
+| Pit volume change | (mass returned − mass pumped − mass of the back-pressure pump − mass to fill new stands) / $\rho_s$; with several fluids, the sum over the fluids, each at its own $\rho_s$ |
+| Fluids (several fluids) | the mass of each fluid in the well, pumped and returned, and its inventory residual; the mass fraction of each fluid along the string and the annulus |
 | Profiles | pressure, ECD, velocity and density along the string and the annulus |
 
 ### 3.10 Layout of the circulation system, and the moving string
@@ -801,6 +802,40 @@ r=M-M^0-\int\dot m_{pump}\,dt-\int\dot m_{out}\,dt-\sum_e\Delta M_e
 $$
 
   It does not close to round-off. Linear interpolation at the feet is not conservative where waves cross area jumps; in the tests it stays at 0.3–0.7 % of the mass displaced.
+
+### 3.11 Several fluids
+
+Several liquids can share the well without slip: a pill, a displacement, a change of mud weight (`SubModels/Composition/`, `Numerics/BatchQueue.cs`, `Network/CompositionTransport.cs`). Fluid 0 is the drilling fluid; the others come from `Configuration.HydraulicAdditionalFluids`, each with its own PVT coefficients. Their rheology is that of the configuration: the Newtonian viscosity, or the fits of each fluid's own flow curves. With a single fluid none of this runs, and the results are the same, bit for bit.
+
+**Mixture.** The composition is the mass fraction $w_k$ of each fluid, $\sum_k w_k=1$, carried unchanged with the flow. The fluids mix ideally, their volumes adding:
+
+$$
+\frac{1}{\rho}=\sum_k\frac{w_k}{\rho_k(p,T)},\qquad \rho=\sum_k\alpha_k\rho_k,\qquad \alpha_k=\frac{w_k\,\rho}{\rho_k}
+$$
+
+The second form is eq. (18) of [2]. Through $c=(\partial\rho/\partial p)^{-1/2}$ it gives Wood's sound speed, $1/(\rho c^2)=\sum_k\alpha_k/(\rho_kc_k^2)$. A pure composition takes its fluid's law.
+
+**Batches in the conduits.** Each conduit holds its fluid as a sequence of batches from its inlet, each a mass of one composition.
+- Over a step, each end gives up or takes in the mass that the network books for it, $\frac{\Delta t}{2}(\dot m^n+\dot m^{n+1})$. The mass of each fluid therefore balances exactly, and a front between two batches is a material surface: it does not diffuse.
+- The batches fill the conduit from the inlet, interval by interval, at the density of the mean pressure of each interval, their masses scaled to its volume. That places the fronts. A grid point takes the composition of the fluid just downstream of it, and an interval the mass-weighted composition of what it holds.
+- The hydrostatic increment of an interval uses the density of its composition. At a point with a mixture the wall stress is the volume-weighted mean of each fluid's wall stress at the same velocity, with its own density and rheology.
+- A conduit keeps at most 64 batches. Beyond that, the two neighbours whose merge mixes the least mass are merged.
+
+**Nodes.** What flows into a node over the step mixes by mass and leaves with that composition: eq. (92) of [2], over the exchanges that actually flow into the node.
+- The pump node injects the composition set for it (`HydraulicModel.SetPumpedFluid`). A pressure node lets in fluid of its own composition.
+- Links carry the composition of their upstream node.
+- The storage of a node is a dead volume. It takes up the mass the node gains, with the composition flowing through, and gives back the mass it loses, with its own composition.
+- A front crossing a node is mixed over one step of flow, a few centimetres of well.
+
+**Moving string.** The events of section 3.10 carry the fluids over. A new stand keeps the old fluids at their material MDs and holds the pumped fluid in its new part. A wellbore rebuild keeps them at their wellbore-grid positions. Each event books its change of each fluid.
+
+**Approximations.**
+- Lumped elements carry no batches. A front passes them at once, and they hold the mean density of their two nodes.
+- A point's density steps when a front crosses it, and so do the node and link densities at a branch end. A column at rest keeps sloshing slightly (about 0.01 kg/s in the U-tube test of section 5).
+- The batches hold the mass transported in. The pressure field of a conduit drifts from it by the inventory residual of section 3.10. An event keeps that ratio, so that it books the change of the field only.
+- The rebuild of the moving wellbore uses the density of fluid 0 for the points that were inside the lumped open hole.
+
+In mode `TwoWay` the mechanics takes the string and annulus densities from the same profiles (section 4), so it sees the new fluids.
 
 ## 4. Coupling between the models
 
@@ -899,6 +934,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; unknown coupling modes are rejected |
 | `MudMotorTests` | The leakage law is odd and increasing, and its inverse exact; the calibration reproduces the speed–torque curve at the nominal flow; the motor element at no load, rated load, stall, back-driving, reverse flow and zero flow; the hydraulic power is the mechanical power plus the leakage loss; the torque falls with the rotor speed at the slope the rotor uses; mode `TwoWay` with no flow and off bottom, where the bit turns at $Q/V$; more WOB raises the motor drop and the SPP; a pump start converges with the coupling step, at first order (explicit, slow) |
 | `NetworkComponentTests` | The float valve opens at its cracking pressure, and the bit drop carries it; the surface lines add $CQ^2$ between the stand-pipe and the string; the MPD choke follows its orifice law, also after a change of area, and the BHP carries its back pressure; the bearing leak and the nozzles share the flow by their areas; the mass balance of a network with all components; mode `TwoWay` with the components around the moving string |
+| `CompositionTransportTests` | The mixture adds the specific volumes, gives eq. (18) and Wood's sound speed, and passes the PVT contract; a fluid that is never pumped changes nothing, bit for bit; a pill circulated around a 600 m well returns after the volume of the conduits (437.0 s, against 437.8 s), with every fluid balanced and a mixed zone of at most 1.2 m; a heavy pill placed in the string U-tubes, the top of the string draining, and ends at hydrostatic balance; a pill near the bit through bit crossings, and a stand added while the pill is pumped; the simulator pumps a second fluid of its configuration at the same volumetric rate |
 | `LumpedHydraulicElementContract` | The linear resistance, the orifice, the tool losses, conduit friction, the series and parallel elements and the motor, stopped and turning: non-negative inertance and storage, continuity across zero pressure difference, derivatives against finite differences, and passivity and symmetry where they apply. The check valve has none: finite differences do not resolve it near zero flow |
 | `TwoWayCouplingTests` | Mode `TwoWay` at rest stays close to mode `Off`; the loads vanish for the reference state; the effective tension under circulation matches an independent force balance on the raw parts (pressure on every shoulder, exact laminar shear, joint drag, interior weight, jet); the bit moves as the strain law with the Poisson term says; a pump start runs healthy and lowers the hookload; a back pressure pushes the string out of the well by $A_op_{wh}$; the pump pressure stays out of the static profiles; the hookload converges with the coupling step (explicit, slow) |
 

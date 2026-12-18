@@ -135,6 +135,44 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         public double StringElementMass { get; private set; }
 
+        // Stage 11: the change of the mass of each fluid at the events, and the part of it taken from the pit for new stands
+        private double[]? eventFluidMass;
+        private double[]? stringElementFluidMass;
+
+        /// <summary>Σ ΔM_e of fluid <paramref name="fluid"/> over the events (stage 11) [kg]; <see cref="EventMass"/> with a single fluid.</summary>
+        public double EventFluidMass(int fluid) => eventFluidMass == null ? (fluid == 0 ? EventMass : 0.0) : eventFluidMass[fluid];
+
+        /// <summary>Mass of fluid <paramref name="fluid"/> taken from the pit for new stands (stage 11) [kg]; <see cref="StringElementMass"/> with a single fluid.</summary>
+        public double StringElementFluidMass(int fluid) => stringElementFluidMass == null ? (fluid == 0 ? StringElementMass : 0.0) : stringElementFluidMass[fluid];
+
+        /// <summary>Mass of each fluid in the network now (stage 11); null with a single fluid.</summary>
+        private double[]? FluidMassesNow()
+        {
+            int count = Network.FluidCount;
+            if (count == 1)
+                return null;
+            var masses = new double[count];
+            for (int k = 0; k < count; k++)
+                masses[k] = Network.FluidMass(k);
+            return masses;
+        }
+
+        /// <summary>Books the change of the mass of each fluid at an event (stage 11), into the pit's share too for a new stand.</summary>
+        private void BookFluids(double[]? before, bool fromPit)
+        {
+            double[]? after = FluidMassesNow();
+            if (before == null || after == null)
+                return;
+            eventFluidMass ??= new double[after.Length];
+            stringElementFluidMass ??= new double[after.Length];
+            for (int k = 0; k < after.Length; k++)
+            {
+                eventFluidMass[k] += after[k] - before[k];
+                if (fromPit)
+                    stringElementFluidMass[k] += after[k] - before[k];
+            }
+        }
+
         /// <summary>True when the string moves (coupling mode OneWay).</summary>
         public bool HasMovingString => kinematics != null;
 
@@ -206,6 +244,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 return;
             double time = Network.Time;
             double massBefore = Network.Mass;
+            double[]? fluidsBefore = FluidMassesNow();
             kinematics.Restart(state, addedLength);
             kinematics.Evaluate(time);
 
@@ -213,6 +252,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             Item top = stringItems[0];
             ConduitBranch old = top.Branch ?? throw new NotSupportedException("A new string element needs a conduit at the top of the string.");
             (double materialTop, double materialBottom) = itemMaterial[0];
+            // Stage 11: the fluids of the old conduit at the material MDs of its grid points
+            double[] oldMaterial = conduitMaps[0]!.Material;
+            List<(double From, double To, double[] MassFractions)>? oldLayout = old.CarriesComposition ? old.ExportLayout() : null;
+            double drift = old.CarriesComposition ? old.BatchMass / old.Mass : 1.0;
             double newTop = materialTop - addedLength;
             double oldTopDepth = stringPath[0].TopDepth;
             // The top component reaches higher
@@ -257,11 +300,25 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             branch.SetFullState(p, u, u, cav, time);
             branch.MarchSteadyTowardsInlet(first, PumpNode.ExternalMassRate, time);
+            if (oldLayout != null)
+            {
+                // Stage 11: the old part keeps its fluids at their material MDs; the new part holds what the pump injects
+                double[] pumped = PumpNode.ExternalComposition ?? PumpNode.CompositionSpan.ToArray();
+                var layout = new List<(double From, double To, double[] MassFractions)>();
+                double joint = GridIndexOfDepth(material, materialTop);
+                if (joint > 0.0)
+                    layout.Add((0.0, joint, pumped));
+                foreach (var (from, to, massFractions) in oldLayout)
+                    layout.Add((GridIndexOfDepth(material, DepthOfGridIndex(oldMaterial, from)), GridIndexOfDepth(material, DepthOfGridIndex(oldMaterial, to)), massFractions));
+                branch.ImportLayout(layout);
+                CarryDrift(drift, branch, null);
+            }
 
             Network = HydraulicNetwork.Rebuild(AllBranches(), AllNodes().ToList(), networkLinks, definition.Grid.TargetCourantNumber, time);
             double change = Network.Mass - massBefore;
             StringElementMass += change;
             Book(RemappingEventKind.NewStringElement, time, change);
+            BookFluids(fluidsBefore, fromPit: true);
         }
 
         /// <summary>Builds the wellbore grid and its two branches at the start (constructor of a moving string).</summary>
@@ -903,8 +960,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             RemappingEventKind kind = k != bitPoint ? RemappingEventKind.BitCrossing : switched ? RemappingEventKind.OpenHoleSwitch : RemappingEventKind.HoleDeepening;
             double massBefore = Network.Mass;
+            double[]? fluidsBefore = FluidMassesNow();
             RebuildWellbore(time, k);
             Book(kind, time, Network.Mass - massBefore);
+            BookFluids(fluidsBefore, fromPit: false);
         }
 
         /// <summary>Books an event and its mass change.</summary>
@@ -926,6 +985,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             int oldBitPoint = bitPoint;
             ConduitBranch oldAnnulus = annulusItems[0].Branch!;
             ConduitBranch? oldOpenHole = OpenHole;
+            // Stage 11: the fluids along the wellbore grid, from the outlet down, as pieces between fractional grid indices
+            List<(double From, double To, double[] MassFractions)>? wellboreLayout = oldAnnulus.CarriesComposition
+                ? WellboreLayout(oldAnnulus, oldOpenHole, oldBitPoint, last)
+                : null;
+            double drift = (oldAnnulus.BatchMass + (oldOpenHole?.BatchMass ?? 0.0)) / (oldAnnulus.Mass + (oldOpenHole?.Mass ?? 0.0));
             // State on the wellbore grid: pressure, velocity on the shallower (L) and deeper (R) side of each point,
             // positive downwards, cavity, and whether a branch held the point
             var pressure = new double[last + 1];
@@ -1031,6 +1095,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 c[a] = cavity[i];
             }
             annulus.SetFullState(p, l, r, c, time);
+            if (wellboreLayout != null)
+                annulus.ImportLayout(Slice(wellboreLayout, 0.0, newBitPoint, newBitPoint, reverse: true));
             if (openHole != null)
             {
                 count = last - newBitPoint + 1;
@@ -1047,8 +1113,121 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     c[o] = cavity[i];
                 }
                 openHole.SetFullState(p, l, r, c, time);
+                if (wellboreLayout != null)
+                    openHole.ImportLayout(Slice(wellboreLayout, newBitPoint, last, newBitPoint, reverse: false));
             }
+            if (wellboreLayout != null)
+                CarryDrift(drift, annulus, openHole);
             Network = HydraulicNetwork.Rebuild(AllBranches(), AllNodes().ToList(), networkLinks, definition.Grid.TargetCourantNumber, time);
+            if (wellboreLayout != null && BitOutletNode.CarriesComposition)
+            {
+                // The storage of N2 holds the lumped open hole when there is one: its fluids below N2
+                if (openHole == null && last > newBitPoint)
+                    BitOutletNode.RebaseStorage(MeanComposition(Slice(wellboreLayout, newBitPoint, last, newBitPoint, reverse: false)));
+                else
+                    BitOutletNode.RebaseStorage(BitOutletNode.StorageCompositionSpan);
+            }
+        }
+
+        /// <summary>
+        /// Stage 11: the batches of conduits rebuilt by an event, laid out again from the pressure field, hold the mass of that
+        /// field; the batches of the old conduits held what the transport carried in, which differs from it by the scheme's
+        /// own inventory residual. Scaled by the ratio <paramref name="drift"/> of the old batches to the old field, the new
+        /// batches keep that difference, so that an event books the change of the field only (with one fluid,
+        /// <see cref="EventMass"/>) and not the residual accumulated since the state was set.
+        /// </summary>
+        private static void CarryDrift(double drift, ConduitBranch first, ConduitBranch? second)
+        {
+            double batches = first.BatchMass + (second?.BatchMass ?? 0.0);
+            double field = first.Mass + (second?.Mass ?? 0.0);
+            if (!(batches > 0.0) || !(field > 0.0) || !double.IsFinite(drift))
+                return;
+            double factor = drift * field / batches;
+            first.ScaleBatches(factor);
+            second?.ScaleBatches(factor);
+        }
+
+        /// <summary>
+        /// Stage 11: the fluids of the annulus and the open hole (or the lumped open hole at N2) along the wellbore grid, from
+        /// the outlet (index 0) down to the last point, as pieces between fractional grid indices.
+        /// </summary>
+        private List<(double From, double To, double[] MassFractions)> WellboreLayout(ConduitBranch annulus, ConduitBranch? openHole, int bit, int last)
+        {
+            var layout = new List<(double From, double To, double[] MassFractions)>();
+            // The annulus runs upwards from N2: its index a is the wellbore point bit − a
+            List<(double From, double To, double[] MassFractions)> annular = annulus.ExportLayout();
+            for (int k = annular.Count - 1; k >= 0; k--)
+                layout.Add((bit - annular[k].To, bit - annular[k].From, annular[k].MassFractions));
+            if (openHole != null)
+            {
+                foreach (var (from, to, massFractions) in openHole.ExportLayout())
+                    layout.Add((bit + from, bit + to, massFractions));
+            }
+            else if (last > bit)
+            {
+                layout.Add((bit, last, BitOutletNode.CarriesComposition ? BitOutletNode.StorageCompositionSpan.ToArray() : annular[0].MassFractions));
+            }
+            // Points appended at the bottom since hold the deepest fluid
+            if (layout[^1].To < last)
+                layout[^1] = (layout[^1].From, last, layout[^1].MassFractions);
+            return layout;
+        }
+
+        /// <summary>
+        /// The pieces of a wellbore layout between two wellbore indices, in the indices of a branch whose index 0 is the
+        /// wellbore point <paramref name="origin"/>: x − origin downwards, origin − x upwards (<paramref name="reverse"/>),
+        /// in the order of the branch.
+        /// </summary>
+        private static List<(double From, double To, double[] MassFractions)> Slice(List<(double From, double To, double[] MassFractions)> layout, double from, double to, double origin, bool reverse)
+        {
+            var slice = new List<(double From, double To, double[] MassFractions)>();
+            foreach (var (pieceFrom, pieceTo, massFractions) in layout)
+            {
+                double a = Math.Max(pieceFrom, from), b = Math.Min(pieceTo, to);
+                if (b > a)
+                    slice.Add(reverse ? (origin - b, origin - a, massFractions) : (a - origin, b - origin, massFractions));
+            }
+            if (reverse)
+                slice.Reverse();
+            return slice;
+        }
+
+        /// <summary>Length-weighted mean of the mass fractions of pieces.</summary>
+        private static double[] MeanComposition(List<(double From, double To, double[] MassFractions)> pieces)
+        {
+            var mean = new double[pieces[0].MassFractions.Length];
+            double length = 0.0;
+            foreach (var (from, to, massFractions) in pieces)
+            {
+                for (int k = 0; k < mean.Length; k++)
+                    mean[k] += (to - from) * massFractions[k];
+                length += to - from;
+            }
+            for (int k = 0; k < mean.Length; k++)
+                mean[k] /= length;
+            return mean;
+        }
+
+        /// <summary>Fractional grid index of a depth on a grid of increasing depths, clamped to the grid.</summary>
+        private static double GridIndexOfDepth(double[] depths, double depth)
+        {
+            if (!(depth > depths[0]))
+                return 0.0;
+            int last = depths.Length - 1;
+            if (!(depth < depths[last]))
+                return last;
+            int j = Array.BinarySearch(depths, depth);
+            if (j >= 0)
+                return j;
+            j = ~j - 1;
+            return j + (depth - depths[j]) / (depths[j + 1] - depths[j]);
+        }
+
+        /// <summary>Depth of a fractional grid index on a grid of depths.</summary>
+        private static double DepthOfGridIndex(double[] depths, double x)
+        {
+            int j = Math.Clamp((int)Math.Floor(x), 0, depths.Length - 2);
+            return depths[j] + (x - j) * (depths[j + 1] - depths[j]);
         }
 
         /// <summary>Pieces of the string at their MDs at the evaluated time, without the rest of the geometry.</summary>

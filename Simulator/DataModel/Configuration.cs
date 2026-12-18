@@ -134,6 +134,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // Newtonian with HydraulicViscosity; every other law is fitted to DrillingFluidDescription.FlowCurve.
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        // Stage 11: fluids other than DrillingFluidDescription that the well can hold (pills, spacers, a new mud), fluid 1, 2…
+        // in this order; HydraulicModel.SetPumpedFluid switches the pump to one of them. Each needs its PVT parameters (its own
+        // FluidPVTParameters, or its brine and base oil); its rheology is fitted with HydraulicRheologyModel to its flow curve,
+        // or, with the Newtonian model, takes HydraulicViscosity. Not in the service API yet.
+        public List<ModelShared.DrillingFluidDescription>? HydraulicAdditionalFluids;
         // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
         // of the string, so they act in modes OneWay and TwoWay only; the factory selects no correction in the other modes.
         public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
