@@ -1,3 +1,4 @@
+using System.Buffers;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using OSDC.DotnetLibraries.Drilling.Rheology;
 using PackageFriction = OSDC.DotnetLibraries.Drilling.Rheology.ConduitFriction;
@@ -128,24 +129,46 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
             double reynolds, index, weight;
             if (context.Rheology is FitInterpolatedRheology interpolated)
             {
-                stress = Stress(interpolated, input);
-                // the most developed regime among the fits that contribute
-                regime = interpolated.Provider.Interpolation.FitsUsed(interpolated.Pressure, interpolated.Temperature)
-                    .Select(fit => Regime(Flow(interpolated.Provider.Fits[fit].Rheology, input).Regime))
-                    .Max();
-                // Re′ and n′ interpolated as the stress is, from the laminar flow curve of each fit; two more passes
-                // over the fits, so only when the caller asks for them or the moving walls need the weight
-                if (context.FlowParametersRequested || (sheared && regime != FlowRegime.Laminar))
+                // One package call per contributing fit: the stress, the regime, Re′ and n′ all come from the same flows
+                FitConditionInterpolation interpolation = interpolated.Provider.Interpolation;
+                IReadOnlyList<RheologyFit> fits = interpolated.Provider.Fits;
+                ConduitFlow[] flows = ArrayPool<ConduitFlow>.Shared.Rent(fits.Count);
+                try
                 {
-                    reynolds = interpolated.Interpolate(input, static (flow, rheology) => LaminarReynoldsNumber(rheology, flow));
-                    index = interpolated.Interpolate(input, static (flow, rheology) => rheology.FlowCurve(flow.Conduit.Shape).FlowBehaviourIndex(Math.Abs(flow.Conduit.NominalShearRate(flow.Velocity))));
-                    weight = TurbulenceWeight(reynolds, index, method);
+                    // A cleared entry is laminar, so the maximum over all entries is that over the fits that contribute
+                    Array.Clear(flows, 0, fits.Count);
+                    stress = interpolation.Interpolate((input, fits, flows), static (s, fit) =>
+                    {
+                        ConduitFlow flow = Flow(s.fits[fit].Rheology, s.input);
+                        s.flows[fit] = flow;
+                        return flow.WallShearStress;
+                    }, interpolated.Pressure, interpolated.Temperature);
+                    // the most developed regime among the fits that contribute
+                    regime = FlowRegime.Laminar;
+                    for (int fit = 0; fit < fits.Count; fit++)
+                    {
+                        FlowRegime fitRegime = Regime(flows[fit].Regime);
+                        if (fitRegime > regime)
+                            regime = fitRegime;
+                    }
+                    // Re′ and n′ of the laminar flow curve of each fit, interpolated as the stress is. The weight needs one
+                    // more friction factor, so only when the caller asks for them or the moving walls need the weight
+                    if (context.FlowParametersRequested || (sheared && regime != FlowRegime.Laminar))
+                    {
+                        reynolds = interpolation.Interpolate(flows, static (f, fit) => ReynoldsNumber(f[fit]), interpolated.Pressure, interpolated.Temperature);
+                        index = interpolation.Interpolate(flows, static (f, fit) => f[fit].FlowBehaviourIndex, interpolated.Pressure, interpolated.Temperature);
+                        weight = TurbulenceWeight(reynolds, index, method);
+                    }
+                    else
+                    {
+                        reynolds = 0.0;
+                        index = 1.0;
+                        weight = 0.0;
+                    }
                 }
-                else
+                finally
                 {
-                    reynolds = 0.0;
-                    index = 1.0;
-                    weight = 0.0;
+                    ArrayPool<ConduitFlow>.Shared.Return(flows);
                 }
             }
             else
@@ -221,19 +244,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         }
 
         /// <summary>
-        /// Reynolds number of a fit from its laminar wall shear stress at the nominal wall shear rate: 8ρv²/τ_w of Reed and
-        /// Pilehvari, or the Metzner–Reed number of the hydraulic-diameter method (12ρv²/τ_w in a slot).
+        /// Reynolds number of a flow of the package, from the laminar wall shear stress at the nominal wall shear rate: 8ρv²/τ_w
+        /// of Reed and Pilehvari, or the Metzner–Reed number of the hydraulic-diameter method (12ρv²/τ_w in a slot); 0 when it
+        /// is not positive and finite.
         /// </summary>
-        private static double LaminarReynoldsNumber(LawRheology rheology, FlowInput input)
-        {
-            if (input.Velocity == 0.0)
-                return 0.0;
-            double laminarStress = rheology.FlowCurve(input.Conduit.Shape).WallShearStress(Math.Abs(input.Conduit.NominalShearRate(input.Velocity)));
-            double reynolds = input.Method == ConduitFrictionMethod.ReedPilehvari
-                ? PackageFriction.ReedPilehvariReynoldsNumber(input.Density, Math.Abs(input.Velocity), laminarStress)
-                : PackageFriction.MetznerReedReynoldsNumber(input.Conduit.Shape, input.Density, Math.Abs(input.Velocity), laminarStress);
-            return double.IsFinite(reynolds) && reynolds > 0.0 ? reynolds : 0.0;
-        }
+        private static double ReynoldsNumber(in ConduitFlow flow) =>
+            double.IsFinite(flow.ReynoldsNumber) && flow.ReynoldsNumber > 0.0 ? flow.ReynoldsNumber : 0.0;
 
         private readonly record struct FlowInput(Conduit Conduit, double Density, double Velocity, double Roughness, ConduitFrictionMethod Method);
 
@@ -277,7 +293,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 input.Method);
 
         private static (double, FlowRegime, double, double, double) Unpack(ConduitFlow flow) =>
-            (flow.WallShearStress, Regime(flow.Regime), double.IsFinite(flow.ReynoldsNumber) && flow.ReynoldsNumber > 0.0 ? flow.ReynoldsNumber : 0.0,
+            (flow.WallShearStress, Regime(flow.Regime), ReynoldsNumber(flow),
              double.IsFinite(flow.FlowBehaviourIndex) && flow.FlowBehaviourIndex > 0.0 ? flow.FlowBehaviourIndex : 1.0,
              double.IsFinite(flow.TurbulenceWeight) ? Math.Clamp(flow.TurbulenceWeight, 0.0, 1.0) : 0.0);
 
