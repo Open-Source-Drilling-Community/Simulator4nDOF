@@ -88,11 +88,34 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
 
         // Transient hydraulic model (Simulator/Hydraulics): Off; Uncoupled with the geometry of the initial
         // configuration and no exchange with the mechanics; OneWay, where the hydraulics follows the motion of the
-        // string (stage 6 of the integration plan). TwoWay comes with later stages.
+        // string (stage 6 of the integration plan); TwoWay, where the pressures, densities and wall stresses of the
+        // hydraulics also load the string (stage 8, note D3).
         public HydraulicCouplingMode HydraulicCouplingMode { get; set; } = HydraulicCouplingMode.Off;
         // A float valve (check valve) above the bit nozzles, which stops mud from flowing back into the string,
         // for example while the string is run in. Not in the service API yet.
         public bool HydraulicBitFloatValve = false;
+        // Stage 10: the pressure difference that opens the float valve in the normal direction; 0 - a basic check valve.
+        // Not in the service API yet.
+        public double HydraulicFloatValveCrackingPressure = 0;      // [Pa]
+        // Stage 10: surface lines (standpipe, hose, swivel) between the pump and the top of the string, Δp = C·Q² with Q
+        // the flow rate through them; 0 - none, the pump is at the top of the string. Not in the service API yet.
+        public double HydraulicSurfaceLineConstant = 0;              // [Pa.s2/m6]
+        public double HydraulicSurfaceLineVolume = 0;                // [m3] mud volume of the surface lines
+        // Stage 10: an MPD choke of this flow area at the annulus outlet, downstream of which the outlet pressure (wellhead
+        // pressure plus back-pressure set point) holds, and a back-pressure pump into the annulus upstream of it at this
+        // rate; 0 - no choke, the annulus outlet holds the outlet pressure. HydraulicModel.Choke and
+        // SetBackPressurePumpRate change them during a run. Not in the service API yet.
+        public double HydraulicChokeArea = 0;                        // [m2]
+        public double HydraulicBackPressurePumpRate = 0;             // [m3/s] at pump-suction conditions
+        // Stage 9: in mode TwoWay with UseMudMotor, the motor is a hydraulic machine above the bit (note D4), calibrated on
+        // the speed-torque curve of MudMotor at its nominal flow: η takes the friction of the power section out of V·Δp, and
+        // the linear leakage, as a fraction of the nominal flow at the stall pressure drop, keeps the law invertible and
+        // bounds the stiffness ηV²/Q_L' with which the motor holds its speed: the string takes the reaction explicitly, and
+        // 0.01 already makes the motor torque scatter by kilonewton-metres in the test well (0.05 by 75 N·m). Stage 10: the
+        // bearing leak is an orifice from below the power section to the annulus. Not in the service API yet.
+        public double MudMotorMechanicalEfficiency = 1.0;            // [-] in (0, 1]
+        public double MudMotorLinearLeakageFraction = 0.05;          // [-] > 0
+        public double MudMotorBearingLeakArea = 0;                   // [m2] 0 - no bearing leak
         // The grid spacing follows from the CFL condition at the outer time step, Δs = (c + margin)·Δt/Cr; a
         // positive length below that spacing makes the grid finer, and the hydraulics then take sub-steps.
         public double HydraulicGridLength = 0;                       // [m] largest grid spacing (0 - derived from the time step)
@@ -101,11 +124,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         public double HydraulicPumpRampTime = 5;                     // [s] time for the pump rate to move between set points
         // C_d of the orifice law of the bit nozzles, ṁ = C_d·A·√(2ρ·Δp) with A the total flow area.
         public double BitNozzleDischargeCoefficient = 0.95;          // [-]
+        // Mode TwoWay: on bottom, the jets raise the pressure under the bit face, which pushes the bit off bottom with
+        // Δp_bit·A_po (note D3 section 2.3). A_po comes from the bit manufacturer; 0 leaves the force out. Not in the
+        // service API yet.
+        public double BitPumpOffArea = 0;                            // [m2] pump-off area of the bit
+        // Mode TwoWay: start in the axial equilibrium under the hydraulic loads of the initial state, when the bit is
+        // off bottom (note D3 section 4.7). Not in the service API yet.
+        public bool HydraulicInitialEquilibrium = true;
         // Newtonian with HydraulicViscosity; every other law is fitted to DrillingFluidDescription.FlowCurve.
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        // Stage 11: fluids other than DrillingFluidDescription that the well can hold (pills, spacers, a new mud), fluid 1, 2…
+        // in this order; HydraulicModel.SetPumpedFluid switches the pump to one of them. Each needs its PVT parameters (its own
+        // FluidPVTParameters, or its brine and base oil); its rheology is fitted with HydraulicRheologyModel to its flow curve,
+        // or, with the Newtonian model, takes HydraulicViscosity. Not in the service API yet.
+        public List<ModelShared.DrillingFluidDescription>? HydraulicAdditionalFluids;
         // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
-        // of the string, so they act in mode OneWay only; the factory selects no correction in the other modes.
+        // of the string, so they act in modes OneWay and TwoWay only; the factory selects no correction in the other modes.
         public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model
         // starts in steady circulation at this rate and back pressure. Later set points reach it through

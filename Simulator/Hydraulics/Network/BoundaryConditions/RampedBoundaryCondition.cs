@@ -65,6 +65,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryCon
             startTime = time;
         }
 
+        /// <summary>
+        /// Scales the ramp under way, its start and its target, by a factor from now on: a mass rate that follows a volumetric
+        /// set point when the density of what is pumped changes (stage 11). The value jumps by the factor.
+        /// </summary>
+        public void Scale(double factor)
+        {
+            if (!(factor > 0.0) || double.IsInfinity(factor))
+                throw new ArgumentOutOfRangeException(nameof(factor), "The factor must be positive and finite.");
+            startValue *= factor;
+            targetValue *= factor;
+        }
+
         /// <inheritdoc/>
         public double Evaluate(double time)
         {

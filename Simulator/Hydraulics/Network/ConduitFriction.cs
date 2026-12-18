@@ -75,9 +75,43 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         public static double Force(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction, double velocity, double density,
             IRheologyModel rheology, out AnnularCorrection applied)
         {
+            WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out double inner, out applied);
+            // Shear force on the two wetted perimeters per unit flow area, plus the distributed minor losses
+            double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
+            double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
+            wall *= applied.Factor;
+            return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
+        }
+
+        /// <summary>
+        /// Wall shear stresses of one piece of an interval, as <see cref="Force(in FrictionSegment, IWallFrictionModel, IAnnularFlowCorrection, double, double, IRheologyModel, out AnnularCorrection)"/>
+        /// uses them, with the factor of the correction applied to both: τ_i on the string surface (zero in a pipe piece)
+        /// and τ_o on the casing or hole, positive when they drag the fluid towards −s [Pa]. The string feels −τ_i
+        /// (stage 8, note D3 section 3.1). The distributed minor losses are not in them.
+        /// </summary>
+        /// <param name="segment">Cross-section and velocity, eccentricity and rotation of the string in the piece.</param>
+        /// <param name="friction">Wall-friction law of that cross-section.</param>
+        /// <param name="correction">Correction of the annular friction.</param>
+        /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        public static (double InnerWall, double OuterWall) WallStresses(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction,
+            double velocity, double density, IRheologyModel rheology)
+        {
+            WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out _, out AnnularCorrection applied);
+            return (stresses.InnerWall * applied.Factor, stresses.OuterWall * applied.Factor);
+        }
+
+        /// <summary>
+        /// The uncorrected wall stresses of a piece and the correction that applies to them (stage 7): neutral for a
+        /// centred, non-rotating piece, a pipe piece or without a correction.
+        /// </summary>
+        private static WallShearStresses Stresses(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction, double velocity,
+            double density, IRheologyModel rheology, out double inner, out AnnularCorrection applied)
+        {
             // An annulus needs an inner wall; a piece without string is a pipe of the hole diameter
             bool annulus = segment.CrossSection == FlowGeometry.Annulus && segment.InnerDiameter > 0.0;
-            double inner = annulus ? segment.InnerDiameter : 0.0;
+            inner = annulus ? segment.InnerDiameter : 0.0;
             // The correction acts on an annulus with an off-centre or rotating string
             bool corrected = annulus && (segment.Eccentricity > 0.0 || segment.AngularVelocity != 0.0) && correction is not NoAnnularCorrection;
             // Wall shear stresses with the string surface moving at its axial velocity and the hole at rest
@@ -94,9 +128,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Rheology = rheology,
                 FlowParametersRequested = corrected
             });
-            // Shear force on the two wetted perimeters per unit flow area, plus the distributed minor losses
-            double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
-            double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
             applied = AnnularCorrection.Neutral;
             if (corrected)
             {
@@ -114,9 +145,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     TurbulenceWeight = stresses.TurbulenceWeight,
                     ApparentViscosity = stresses.ApparentViscosity
                 });
-                wall *= applied.Factor;
             }
-            return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
+            return stresses;
         }
     }
 

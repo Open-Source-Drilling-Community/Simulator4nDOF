@@ -12,7 +12,8 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
     /// <summary>
     /// Checks the corrections of the mechanical model against physics that does not depend on the
     /// implementation: the sign of the torque on bit, the bending stiffness, the static tension of a hanging
-    /// string, the static pressures along TVD, the gross outer area and the non-uniform second derivative.
+    /// string, the static pressures along TVD, the gross outer area, the non-uniform second derivative, a lateral node
+    /// on the hole axis, a string at rest without rotation and the stator of the mud motor.
     /// The well and the string are those of <see cref="HydraulicFixtures"/>, with the bit 10 m off bottom.
     /// </summary>
     public class MechanicsCorrectionTests
@@ -183,6 +184,88 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest
             Vector<double> values = Vector<double>.Build.DenseOfEnumerable(x.Select(v => 3.0 * v * v - 2.0 * v + 1.0));
             Vector<double> secondDerivative = Utilities.ComputeSecondDerivative(values, dx);
             Assert.That(secondDerivative.ToArray(), Is.All.EqualTo(6.0).Within(1e-9));
+        }
+
+        [Test]
+        public void ALateralNodeAtTheCentreWithANegativeZeroStaysFinite()
+        {
+            // A node exactly on the hole axis has no whirl direction; one with a coordinate of −0.0 has
+            // Atan2(0, −0) = π, and must still give finite accelerations
+            var (parameters, _) = Build();
+            State state = AccelerationsAtRest(parameters, new FixedTorqueBit(0.0), s =>
+            {
+                for (int i = 0; i < s.XDisplacement.Count; i++)
+                {
+                    s.XDisplacement[i] = -0.0;
+                    s.YDisplacement[i] = 0.0;
+                }
+            });
+            Assert.Multiple(() =>
+            {
+                Assert.That(state.XAcceleration.Concat(state.YAcceleration), Is.All.Not.NaN, "lateral accelerations");
+                Assert.That(state.NormalCollisionForce, Is.All.Not.NaN, "contact forces");
+                Assert.That(state.AngularAcceleration, Is.All.Not.NaN, "angular accelerations");
+            });
+        }
+
+        [Test]
+        public void AStringAtRestWithoutRotationStaysHealthy()
+        {
+            // No rotation in the configuration nor in the set points: the string hangs still
+            var (_, configuration) = Build();
+            configuration.SurfaceRPM = 0.0;
+            var parameters = new SimulationParameters(configuration);
+            var solver = new Solver(parameters, in configuration);
+            State state = null!;
+            Output output = null!;
+            for (int k = 0; k < 50; k++)
+                (state, output, _) = solver.OuterStep(new SetPoints { TimeDuration = 1, SurfaceRPM = 0.0, FlowRate = 0.0 });
+            Assert.Multiple(() =>
+            {
+                Assert.That(output.SimulationHealthy, "healthy after 0.5 s");
+                Assert.That(state.AngularVelocity.Select(Math.Abs).Max(), Is.LessThan(1e-6), "no rotation [rad/s]");
+            });
+        }
+
+        [Test]
+        public void MudMotorOffBottomTurnsAtItsNoLoadSpeedRelativeToTheHousing()
+        {
+            // Off bottom the motor carries no load: the rotor turns at the no-load speed ω₀ of the speed-torque curve
+            // relative to its stator, the housing, which turns with the string at the bit; and the string turns as it
+            // would without the motor
+            (double Relative, double Stator, double Bit, double MaxBit) Run(bool motor)
+            {
+                var (_, configuration) = Build();
+                configuration.UseMudMotor = motor;
+                configuration.TopdriveStartupTime = 0.5;
+                var parameters = new SimulationParameters(configuration);
+                var solver = new Solver(parameters, in configuration);
+                const int steps = 200, window = 50;
+                double relative = 0.0, stator = 0.0, bit = 0.0, maxBit = 0.0;
+                for (int k = 0; k < steps; k++)
+                {
+                    (State state, Output output, _) = solver.OuterStep(new SetPoints { TimeDuration = 1, SurfaceRPM = 10.0, FlowRate = 0.0 });
+                    Assert.That(output.SimulationHealthy, $"step {k}");
+                    maxBit = Math.Max(maxBit, Math.Abs(state.AngularVelocity[^1]));
+                    if (k >= steps - window)
+                    {
+                        relative += (state.MudRotorAngularVelocity - state.MudStatorAngularVelocity) / window;
+                        stator += state.MudStatorAngularVelocity / window;
+                        bit += state.AngularVelocity[^1] / window;
+                    }
+                }
+                return (relative, stator, bit, maxBit);
+            }
+            var with = Run(true);
+            var without = Run(false);
+            double omega0 = new MudMotor().omega0_motor;
+            TestContext.Out.WriteLine($"mean over the last 0.5 s: ω_rel {with.Relative:F3} rad/s (ω₀ {omega0}), stator {with.Stator:F4} rad/s, string at the bit {with.Bit:F4} rad/s (largest {with.MaxBit:F4}); without the motor {without.Bit:F4} rad/s (largest {without.MaxBit:F4})");
+            Assert.Multiple(() =>
+            {
+                Assert.That(with.Relative, Is.EqualTo(omega0).Within(0.02 * omega0), "no-load speed");
+                Assert.That(with.Stator, Is.EqualTo(with.Bit).Within(1e-9), "the stator turns with the string at the bit");
+                Assert.That(with.Bit, Is.EqualTo(without.Bit).Within(0.05), "the string at the bit, as without the motor [rad/s]");
+            });
         }
 
         [Test]

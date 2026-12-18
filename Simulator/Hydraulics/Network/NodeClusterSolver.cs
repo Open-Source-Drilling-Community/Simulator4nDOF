@@ -72,8 +72,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // Sum of the magnitudes of the terms of each residual, which sets how small round-off lets it get
         private readonly double[] residualScale;
         private readonly double[] step;
-        // The last Newton step applied, for the test of a step that turns back
-        private readonly double[] previousStep;
+        // The step applied at the last iteration, to recognise a Newton cycle
+        private readonly double[] appliedStep;
         private readonly double[] inflow;
         // Pressures before the last step, for the line search
         private readonly double[] previousPressure;
@@ -102,7 +102,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             residual = new double[candidates];
             residualScale = new double[candidates];
             step = new double[candidates];
-            previousStep = new double[candidates];
+            appliedStep = new double[candidates];
             inflow = new double[this.nodes.Length];
             previousPressure = new double[this.nodes.Length];
         }
@@ -127,7 +127,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 HydraulicNode node = nodes[i];
                 // Density of the current level (reference of the storage term) and the current pressure as the
                 // starting iterate
-                oldDensity[i] = node.Density;
+                oldDensity[i] = node.StorageReferenceDensity;
                 pressure[i] = node.Pressure;
                 externalMassRate[i] = 0.0;
                 // A node that holds a cavity starts at the vapour pressure
@@ -243,7 +243,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     {
                         int r = unknownIndex[i];
                         if (r >= 0)
+                        {
                             pressure[i] = previousPressure[i] + lastScale * step[r];
+                            appliedStep[r] = lastScale * step[r];
+                        }
                     }
                     UpdateEndDensities();
                     Assemble(timeStep);
@@ -256,22 +259,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     step[r] = -residual[r];
                 SolveDense(jacobian, step, unknownCount);
 
-                // A step that turns back the last full one (cosine below −0.9) without being less than half as long: the
-                // iterates bounce around the root, so take half the step. Not after a backtracked or scaled step.
-                double scale = iteration > 2 && lastScale == 1.0 && TurnsBack() ? 0.5 : 1.0;
+                // A two-cycle: near zero flow through a link whose law is quadratic (an orifice, a tool), the flow grows like
+                // √|Δp|, and Newton on the pressures overshoots to about −Δp, so that the iterates swing from one side of
+                // the root to the other with slowly shrinking steps, the residual decreasing too slowly for the line search
+                // above to act. On √|Δp| a Newton step is exactly −2·Δp, so half the step lands on the root: take half when
+                // the step turns back against the previous one with more than half its length. Converging iterations, whose
+                // steps shrink much faster than that, never see it.
+                double damping = iteration > 2 && IsNewtonCycle() ? 0.5 : 1.0;
                 // Keep the pressures positive: never let a node lose more than half its pressure in one step.
+                double scale = damping;
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     int r = unknownIndex[i];
                     if (r >= 0 && step[r] < -0.5 * pressure[i])
                         scale = Math.Min(scale, -0.5 * pressure[i] / step[r]);
                 }
+                bool limited = scale < damping;
                 // Apply the (possibly scaled) step; converged when every change is negligible, but never on the
                 // first iteration, whose densities were those of the previous level
                 bool converged = iteration > 1;
                 lastScale = scale;
                 for (int r = 0; r < unknownCount; r++)
-                    previousStep[r] = scale * step[r];
+                    appliedStep[r] = scale * step[r];
                 for (int i = 0; i < nodes.Length; i++)
                 {
                     int r = unknownIndex[i];
@@ -279,6 +288,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         continue;
                     previousPressure[i] = pressure[i];
                     double change = scale * step[r];
+                    appliedStep[r] = change;
                     if (!double.IsFinite(change))
                         throw new InvalidOperationException($"Node '{nodes[i].Name}': the cluster solve diverged at t = {time} s.");
                     pressure[i] += change;
@@ -289,13 +299,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Densities at the branch ends follow the new iterate
                 UpdateEndDensities();
                 LastIterationCount++;
-                // Done once a full, unscaled step changed nothing
-                if (converged && scale == 1.0)
+                // Done once a step not cut by the positivity limit changed nothing
+                if (converged && !limited)
                     return;
                 // A node far below the vapour pressure cavitates: stop and let the outer pass fix it there
                 for (int i = 0; i < nodes.Length; i++)
                 {
-                    if (unknownIndex[i] >= 0 && pressure[i] < 0.5 * nodes[i].VapourPressure && scale < 1.0)
+                    if (unknownIndex[i] >= 0 && pressure[i] < 0.5 * nodes[i].VapourPressure && limited)
                         return;
                 }
             }
@@ -304,19 +314,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         }
 
         /// <summary>
-        /// True when the Newton step turns back the last step applied: the cosine of their angle is below −0.9 and the
-        /// new step is at least half as long.
+        /// True when the Newton step points back against the step applied at the last iteration (cosine below −½) and
+        /// is more than half as long: the iterates swing around the root.
         /// </summary>
-        private bool TurnsBack()
+        private bool IsNewtonCycle()
         {
-            double dot = 0.0, current = 0.0, previous = 0.0;
+            double dot = 0.0, length = 0.0, previousLength = 0.0;
             for (int r = 0; r < unknownCount; r++)
             {
-                dot += step[r] * previousStep[r];
-                current += step[r] * step[r];
-                previous += previousStep[r] * previousStep[r];
+                dot += step[r] * appliedStep[r];
+                length += step[r] * step[r];
+                previousLength += appliedStep[r] * appliedStep[r];
             }
-            return current >= 0.25 * previous && dot < -0.9 * Math.Sqrt(current * previous);
+            return dot < -0.5 * Math.Sqrt(length * previousLength) && length > 0.25 * previousLength;
         }
 
         /// <summary>Densities at the branch ends at the current iterate.</summary>
