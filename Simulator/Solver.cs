@@ -304,9 +304,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                 // Mud motor
                 if (parameters.UseMudMotor)
                 {
+                    // The stator is the motor housing, which turns with the string at its last node
+                    state.MudStatorAngularVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1];
                     if (hydraulicMotor == null)
                     {
-                        state.MudStatorAngularVelocity = state.WhirlVelocity[state.WhirlVelocity.Count - 1];
                         state.MudRotorAngularVelocity = state.MudRotorAngularVelocity + parameters.InnerLoopTimeStep / (parameters.MudMotor.I_rotor + parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * Math.Pow(parameters.MudMotor.N_rotor, 2)) *
                             (state.AngularAcceleration[state.AngularAcceleration.Count - 1] * parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * parameters.MudMotor.N_stator * parameters.MudMotor.N_rotor + state.MudTorque - state.TorqueOnBit);
                     }
@@ -315,9 +316,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator
                         // Mode TwoWay (stage 9, note D4): the same rotor equation, implicit in the motor torque, which
                         // falls with the rotor speed at the rate k = −dT/dω_rel ≥ 0: ω⁺ = ω + Δt·F/(I + Δt·k). The motor
                         // holds its speed stiffly where it leaks little, and an explicit step would oscillate there.
-                        // The stator is the motor housing, which turns with the string at its last node (the speed-torque
-                        // curve above takes the lateral whirl rate there instead)
-                        state.MudStatorAngularVelocity = state.AngularVelocity[state.AngularVelocity.Count - 1];
                         double inertia = parameters.MudMotor.I_rotor + parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * Math.Pow(parameters.MudMotor.N_rotor, 2);
                         double force = state.AngularAcceleration[state.AngularAcceleration.Count - 1] * parameters.MudMotor.M_rotor * Math.Pow(parameters.MudMotor.delta_rotor, 2) * parameters.MudMotor.N_stator * parameters.MudMotor.N_rotor + state.MudTorque - state.TorqueOnBit;
                         double before = state.MudRotorAngularVelocity - state.MudStatorAngularVelocity;

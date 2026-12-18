@@ -393,6 +393,11 @@ The equations above are those of the code. Reading the code showed the following
 - **Contact force.** The constant $Rl\sigma$ pushed a bit that was not pressed off bottom; it is now a reaction while the bit does not move in (formula above).
 - **On bottom.** The bit had to be strictly deeper than the deepest point reached, so any axial vibration took it off bottom; there is now a 1 mm tolerance.
 
+**Corrected** (2026-12-18, with stages 9 and 10 of the hydraulic plan, not committed; `SimulatorTest/MechanicsCorrectionTests.cs`).
+
+- **Stator of the mud motor.** The speed–torque curve took the stator speed from the lateral whirl rate of the last node, which swings by hundreds of rad/s (and is set to $10^6$ on the hole axis). The stator is the motor housing: it now turns with the last axial–torsional node, $\omega_{N_a-1}$. Off bottom without load, the rotor turns at $\omega_0$ relative to it.
+- **Node on the hole axis.** The direction of a lateral node was taken as undefined only when $\operatorname{atan2}(Y,X)=0$, but $\operatorname{atan2}(\pm0,-0)=\pm\pi$: a node exactly on the axis with a coordinate of $-0$ gave $\cos=0/0$, and a string at rest without rotation failed at its first step. The test is now on the radius.
+
 **Corrected** (stage S of the hydraulic plan, on branch `hydraulics-stage-6-7`; `SimulatorTest/StaticForceBalanceTests.cs`).
 
 10. **Pressure forces at the diameter changes.** The static tension added a local pressure-area force at every node, $F^{ax}_{\Delta d,i}=A_{o,i}p^h_{a,i}-A_{tjo,i-1}p^h_{a,i-1}-A_{in,i}p^h_{s,i}+A_{tji,i-1}p^h_{s,i-1}$, and the normal pre-stress a shoulder force $F^n_{\Delta d,i}$. The buoyant weight already holds these pressures, so they were counted twice. In the test well the lower drill pipe was at about $-0.45$ MN off bottom, and the node above the bit at $+0.7$ MN. Both forces are removed; the explicit method (`UseBuoyancyFactor = false`) already set them to zero.
@@ -857,7 +862,7 @@ Half of each element's load goes to each of its nodes, then to the axial nodes b
 
 At the start, the string takes its axial equilibrium under the loads of the initial steady circulation (`Configuration.HydraulicInitialEquilibrium`), unless the bit would reach the hole bottom; the hydraulics is then rebuilt around the moved string.
 
-**Mud motor in mode `TwoWay`** (`Hydraulics/Coupling/HydraulicMotorCoupling.cs`, derivation note D4). The stator is the motor housing and turns with the last axial–torsional node, $\omega_{stator}=\omega_{N_a-1}$ (in the other modes the curve of section 2.7 takes the lateral whirl rate there). Over an outer step:
+**Mud motor in mode `TwoWay`** (`Hydraulics/Coupling/HydraulicMotorCoupling.cs`, derivation note D4). The stator is the motor housing and turns with the last axial–torsional node, $\omega_{stator}=\omega_{N_a-1}$, as in the other modes. Over an outer step:
 - **Mechanics.** It takes the flow through the motor from the hydraulic state at $t$, $Q=\dot m/\rho$ at the density of the motor element, extrapolated linearly from the two last states. At every inner step the torque is $T=\eta V Q_L^{-1}(Q-V\omega_{rel})$, and the rotor is implicit in it, $\omega^+=\omega+\delta t\,F/(I+\delta t\,k)$ with $k=\eta V^2/Q_L'$ and $I=I_{rotor}+M_{rotor}\delta^2N_{rotor}^2$.
 - **Hydraulics.** Its motor element then takes the law of the mechanics over the step, linear about its means: $\Delta p_m=\bar{\Delta p}+Z(Q-\bar Q)$, with $\bar{\Delta p}=\bar T/(\eta V)$, $\bar Q$ the mean flow the mechanics took, and $Z=1/\left(Q_L'(\bar{\Delta p})+\eta V^2\Delta t_o/(2I)\right)$ its impedance over the step (the leakage in parallel with the rotor accelerating). Solving the law from the rotor speed in the hydraulics would magnify the flow lag by $1/Q_L'$; imposing $\bar{\Delta p}$ alone is unstable, since it lags the inertia of the rotor.
 - **Start.** With `HydraulicInitialEquilibrium` the rotor starts at the no-load speed of the flow at the bit, and the hydraulics is rebuilt with it.

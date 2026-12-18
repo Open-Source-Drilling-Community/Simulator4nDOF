@@ -981,8 +981,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.SimulatorModels
                 // Calculate the whirl angle
                 double whirlAngle = Math.Atan2(state.YDisplacement[i], state.XDisplacement[i]);
                 // Pre-calculate whirl angle sin and cos to avoid multiple calculations
-                double cosWhirlAngle = whirlAngle == 0.0 ? 1.0 : state.XDisplacement[i]/radialDisplacement;
-                double sinWhirlAngle = whirlAngle == 0.0 ? 0.0 : state.YDisplacement[i]/radialDisplacement;
+                // A node on the hole axis has no whirl direction; the test is on the radius, since Atan2(±0, −0) = ±π
+                double cosWhirlAngle = radialDisplacement == 0.0 ? 1.0 : state.XDisplacement[i]/radialDisplacement;
+                double sinWhirlAngle = radialDisplacement == 0.0 ? 0.0 : state.YDisplacement[i]/radialDisplacement;
                 // Calculate the radial velocity
                 double radialVelocity = state.XVelocity[i] * cosWhirlAngle + state.YVelocity[i] * sinWhirlAngle;
                 // Calculate whirl velocity
