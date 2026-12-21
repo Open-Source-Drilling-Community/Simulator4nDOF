@@ -238,8 +238,12 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         {
             // The bit is lowered to bottom at two speeds; the faster one loads the bit more. The torque the bit takes
             // comes from the motor, whose pressure drop and the SPP rise with it while the bit slows down. Over the last
-            // 4 s of 12 s the hydraulic power of the motor equals the mechanical power on its rotor (η = 1; the leakage
+            // 12 s of 18 s the hydraulic power of the motor equals the mechanical power on its rotor (η = 1; the leakage
             // takes the rest).
+            // The window is long because the light run is chaotic on bottom: its power gap swings by ±15–27 % from one
+            // second to the next, and a perturbation of 1e-12 (the Rheology 1.4.2 update) moved the mean over the last
+            // 4 s from 0.5 % to 6.9 %; over 12 s, runs with the hole 1–3 nm deeper or shallower stay within ±3 %. It is
+            // not longer because the heavy run's leakage grows with its load: 1.5 % here, 6 % over 6–30 s.
             (double Wob, double Drop, double Spp, double Speed, double Hydraulic, double Mechanical) Run(double velocity)
             {
                 var (solver, _) = Build(0.018, configuration =>
@@ -251,11 +255,11 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                 Output output = null!;
                 var sums = new double[6];
                 int count = 0;
-                for (int k = 0; k < 1200; k++)
+                for (int k = 0; k < 1800; k++)
                 {
                     (state, output, _) = solver.OuterStep(Hold(0.018, velocity));
                     Assert.That(output.SimulationHealthy && solver.Hydraulics!.FailureMessage == null, $"v = {velocity} m/s at step {k}");
-                    if (k < 800)
+                    if (k < 600)
                         continue;
                     HydraulicModel h = solver.Hydraulics!;
                     double flow = h.MotorMassRate / h.MotorDensity;
