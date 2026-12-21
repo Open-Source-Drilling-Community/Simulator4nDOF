@@ -138,6 +138,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// which it needs; null for none.
         /// </summary>
         public IHydraulicBoundaryCondition? BackPressurePump { get; init; }
+
+        /// <summary>
+        /// Temperature of the mud the pumps take from the pits [K], with a transient temperature (stage 12,
+        /// <see cref="HydraulicSubModels.HeatTransfer"/>); null takes the temperature of the thermal model at the surface.
+        /// </summary>
+        public double? InletTemperature { get; init; }
     }
 
     /// <summary>A quantity tabulated against measured depth, interpolated linearly and held constant outside.</summary>
@@ -283,6 +289,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double fraction = Fraction(measuredDepth);
             return (1.0 - fraction) * TopNode!.MassFraction(fluid) + fraction * BottomNode!.MassFraction(fluid);
         }
+
+        /// <summary>Temperature at an MD inside the segment [K]: of the conduit's grid, or between the two nodes of a lumped element.</summary>
+        public double TemperatureAt(double measuredDepth)
+        {
+            if (Branch != null)
+                return Branch.TemperatureAt(Abscissa(measuredDepth));
+            double fraction = Fraction(measuredDepth);
+            return (1.0 - fraction) * TopNode!.FlowTemperature + fraction * BottomNode!.FlowTemperature;
+        }
+
+        /// <summary>Abscissa of an MD in the segment's conduit, clamped to its length [m]; 0 for a lumped element.</summary>
+        internal double AbscissaOf(double measuredDepth) =>
+            Branch == null ? 0.0 : Math.Clamp(Abscissa(measuredDepth), 0.0, Branch.Geometry.Length);
 
         /// <summary>Velocity at an MD, positive in the direction of normal circulation [m/s].</summary>
         public double VelocityAt(double measuredDepth)
@@ -535,6 +554,92 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // A moving string: positions, volumes and pieces of the start (stage 6)
             if (kinematics != null)
                 InitializeMovingGeometry();
+            // Stage 12: the temperature of the mud the pumps inject, and the walls of the annulus and the open hole
+            if (Network.HasTransientTemperature)
+            {
+                double inlet = definition.InletTemperature ?? TemperatureAt(0.0, 0.0);
+                PumpNode.SetExternalTemperature(inlet);
+                BackPressurePumpNode?.SetExternalTemperature(inlet);
+                ConfigureThermalWalls();
+            }
+        }
+
+        /// <summary>
+        /// Temperature of the mud the pumps inject [K] (stage 12); NaN with a prescribed temperature.
+        /// </summary>
+        public double InletTemperature => PumpNode.ExternalTemperature ?? double.NaN;
+
+        /// <summary>Sets the temperature of the mud the pumps inject from now on [K] (stage 12).</summary>
+        public void SetInletTemperature(double temperature)
+        {
+            if (!Network.HasTransientTemperature)
+                throw new InvalidOperationException("The temperature is prescribed: set HydraulicSubModels.HeatTransfer for a transient one.");
+            PumpNode.SetExternalTemperature(temperature);
+            BackPressurePumpNode?.SetExternalTemperature(temperature);
+        }
+
+        /// <summary>Temperature along the string interior at an MD [K].</summary>
+        public double StringTemperatureAt(double measuredDepth) => Find(StringPath, measuredDepth).TemperatureAt(measuredDepth);
+
+        /// <summary>Temperature along the annulus at an MD [K]; NaN without annulus.</summary>
+        public double AnnulusTemperatureAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).TemperatureAt(measuredDepth);
+
+        /// <summary>
+        /// Stage 12: the walls of every point of the annulus and of the open hole, the hole and the rock around it and the
+        /// string conduit inside at the same MD. Once for a string at rest; before every step for a moving one, whose string
+        /// conduits slide along the wellbore grid.
+        /// </summary>
+        private void ConfigureThermalWalls()
+        {
+            foreach (Item item in annulusItems)
+            {
+                if (item.Branch is not ConduitBranch annulus)
+                    continue;
+                // The annulus abscissa runs upwards from the bottom of the item
+                for (int i = 0; i <= annulus.IntervalCount; i++)
+                {
+                    double md = Math.Clamp(item.BottomDepth - annulus.Abscissa[i], item.TopDepth, item.BottomDepth);
+                    double hole = definition.HoleDiameterAt?.Invoke(md) ?? annulus.Geometry.OuterDiameter;
+                    PathSegment? inside = FindOrNull(stringPath, md);
+                    ConduitBranch? pipe = inside?.Branch;
+                    double outer = pipe == null ? 0.0 : StringOuterDiameterAt(md);
+                    annulus.SetWall(i, hole, TemperatureAt(md, 0.0), pipe, pipe == null ? 0.0 : inside!.AbscissaOf(md), pipe?.Geometry.OuterDiameter ?? 0.0, outer);
+                }
+            }
+            if (OpenHole != null)
+            {
+                // The open hole runs downwards from N2, without string
+                double top = BottomholeNodeDepth;
+                for (int i = 0; i <= OpenHole.IntervalCount; i++)
+                {
+                    double md = top + OpenHole.Abscissa[i];
+                    double hole = definition.HoleDiameterAt?.Invoke(md) ?? OpenHole.Geometry.OuterDiameter;
+                    OpenHole.SetWall(i, hole, TemperatureAt(md, 0.0), null, 0.0, 0.0, 0.0);
+                }
+            }
+        }
+
+        /// <summary>Outer diameter of the string body at an MD [m]: of the piece there for a moving string, of the component otherwise.</summary>
+        private double StringOuterDiameterAt(double measuredDepth)
+        {
+            if (kinematics != null && pieces.Length > 0)
+            {
+                int p = Array.BinarySearch(pieceBottom, measuredDepth);
+                p = Math.Clamp(p >= 0 ? p : ~p, 0, pieces.Length - 1);
+                return materialComponents[pieces[p].Component].BodyOuterDiameter;
+            }
+            return definition.String.OuterDiameterAt(measuredDepth);
+        }
+
+        /// <summary>The segment of a path that holds an MD, or null outside the path.</summary>
+        private static PathSegment? FindOrNull(IReadOnlyList<PathSegment> path, double measuredDepth)
+        {
+            foreach (PathSegment segment in path)
+            {
+                if (measuredDepth >= segment.TopDepth && measuredDepth <= segment.BottomDepth)
+                    return segment;
+            }
+            return null;
         }
 
         // Output segments of the two paths, replaced when an event of a moving string replaces a branch

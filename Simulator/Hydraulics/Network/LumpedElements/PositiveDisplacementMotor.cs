@@ -67,6 +67,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <inheritdoc/>
         public LumpedElementFlow Evaluate(in LumpedElementContext context) => Solve(context).Flow;
 
+        /// <summary>
+        /// Power the rotor gives the shaft at given end pressures, T·ω_rel = η·V·Δp_m·ω_rel [W]: the part of the hydraulic
+        /// power Δp_m·Q that does not heat the mud (stage 12).
+        /// </summary>
+        public double ShaftPower(in LumpedElementContext context) =>
+            Characteristics.Efficiency * Characteristics.Displacement * PressureDrop(context) * RelativeSpeed;
+
         /// <summary>Δp_m and the flow at given end pressures.</summary>
         private (double PressureDrop, LumpedElementFlow Flow) Solve(in LumpedElementContext context)
         {

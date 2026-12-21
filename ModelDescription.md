@@ -422,7 +422,7 @@ The transient hydraulic model computes pressures, velocities and densities in th
 - the annulus up to the wellhead;
 - the open hole below the bit.
 
-It follows the method of characteristics of Cayeux [2] for weakly compressible liquids, in one dimension along each conduit: one liquid, or several carried with the flow without slip (section 3.11).
+It follows the method of characteristics of Cayeux [2] for weakly compressible liquids, in one dimension along each conduit: one liquid, or several carried with the flow without slip (section 3.11), at the geothermal temperature or at a temperature carried with the fluid (section 3.12).
 - The code is in `Simulator/Hydraulics/`, and the paths in this section are relative to it.
 - `HydraulicModel.cs` is the facade that `Solver` calls.
 
@@ -589,7 +589,7 @@ $$
 - The coefficients come from the drilling-fluid description (`DrillingFluidPvt`), or are default values from SPE/IADC 204084-MS.
 - A guard keeps $\partial\rho/\partial p\ge 1/c_{max}^2$, with $c_{max}=3000$ m/s, outside the fitted range.
 
-**Temperature** (`SubModels/Thermal/FrozenGeothermalTemperature.cs`). The fluid takes the formation temperature $T(z)$ at once, piecewise linear through the geothermal data. Without data it is $T_{fluid}+0.03\,z$ K. There is no heat-transfer model.
+**Temperature** (`SubModels/Thermal/FrozenGeothermalTemperature.cs`). The fluid takes the formation temperature $T(z)$ at once, piecewise linear through the geothermal data. Without data it is $T_{fluid}+0.03\,z$ K. With `Configuration.HydraulicTransientTemperature` this is only the start and the undisturbed rock: section 3.12 carries the temperature with the fluid.
 
 **Rheology** (`Config.HydraulicRheologyModel`). Either a Newtonian viscosity (`Config.HydraulicViscosity`, default 0.02 Pa·s) or rheometer fits.
 - The fits are Bingham, power-law, Herschel–Bulkley, Robertson–Stiff or Quemada laws, fitted by least squares to each flow curve of the drilling-fluid description at its own pressure and temperature.
@@ -744,6 +744,8 @@ The march is integrated by fourth-order Runge–Kutta per interval:
 
 The open hole starts at rest. The convective term is neglected. At $\dot m_0=0$ the state is hydrostatic.
 
+**Surface pressures of the configuration** (`Setup/DrillingSetupEstimator.cs`). The static flow model of the mechanics (section 2.5) takes the pressure inside the top of the string, `ContextualData.SurfacePipePressure`, as its string boundary condition. When that value is not positive (the default), the service estimates it: it builds this hydraulic model for the initial configuration in mode `Uncoupled` and takes the pressure at the top of the string in the steady state above. Both models then start with the same pressure there. A `WellheadPressure` that is not positive is atmospheric. `DrillingSetupEstimator.Estimate` goes further and estimates a whole run from the well and the string: the bit 0.25 m off bottom, the top of the string high enough for the top drive to travel the schedule, the pump rate, rotary speed and rate of penetration by bit size (`DrillingPractice`), with the pump rate lowered until the standpipe pressure stays under the limit of the pumps, and the set points circulate, rotate, tag bottom, drill. The field runner (`FieldRunner/`) uses it.
+
 ### 3.9 Outputs
 
 | Output | Definition |
@@ -841,6 +843,59 @@ The second form is eq. (18) of [2]. Through $c=(\partial\rho/\partial p)^{-1/2}$
 - The rebuild of the moving wellbore uses the density of fluid 0 for the points that were inside the lumped open hole.
 
 In mode `TwoWay` the mechanics takes the string and annulus densities from the same profiles (section 4), so it sees the new fluids.
+
+### 3.12 Transient temperature
+
+With `Configuration.HydraulicTransientTemperature` the temperature stops being the geothermal field of section 3.5: it is carried with the fluid, which exchanges heat with the pipe, the other fluid and the rock (`Network/ConduitBranch.Thermal.cs`, `Network/ThermalTransport.cs`, `SubModels/Thermal/`; derivation note D5 in `Plans/`). Off, none of this runs, and the results are the same, bit for bit. The start is the geothermal field.
+
+**Energy equation.** In a conduit, with $\beta=-(\partial\rho/\partial T)_p/\rho$:
+
+$$
+\rho c_p\frac{DT}{Dt}=\beta T\frac{Dp}{Dt}+F_w u+q
+$$
+
+- $F_w u\ge 0$ is the work of the wall friction of section 3.6, dissipated in the fluid.
+- $q$ is the heat from the walls per unit volume.
+- The pressure work uses $Dp/Dt$ of the previous step. The waves therefore keep the isothermal sound speed of section 3.5 and become isentropic within a few steps.
+
+Across a lumped element, the steady-flow energy equation gives the fluid, per unit mass,
+
+$$
+c_p\,\Delta T=(1-\beta T)\frac{\Delta p_f}{\rho}+\beta T\,g\,\Delta z-w_{shaft}
+$$
+
+$\Delta p_f$ is the frictional pressure loss, $\Delta z$ the descent in the direction of the flow, and $w_{shaft}$ the work a mud motor gives its shaft, $\eta V\Delta p_m\omega_{rel}/\dot m$. Across the bit nozzles the mud heats by about $(1-\beta T)\Delta p/(\rho c_p)$, half a kelvin per 20 bar. The heat goes to the downstream node.
+
+**Transport.** Each grid point holds its dual cell, the half intervals on its two sides.
+- Finite volumes, explicit. The mass rate through each face carries the temperature of the face, reconstructed from the upwind side with Koren's limiter: third order where the temperature is smooth, no new extremum at a front.
+- The update is written with the mass balance of the cell, $m_i\Delta T_i=\Delta t\sum_f\dot m_f(T_f-T_i)+\Delta t\,Q_i/c_p$, so a uniform temperature stays uniform and the heat is conserved.
+- The hydraulic step takes $DT/Dt=\Delta T_i/\Delta t+u_i\,\partial T/\partial s$ (centred, at mid-step) in the thermal term of section 3.2. It keeps the mass balance consistent with the temperature carried.
+- A semi-Lagrangian step does not work here: at Courant numbers $|u|/c\approx10^{-3}$, monotone cubic interpolation does not move a front, and unlimited interpolation is not conservative.
+- The half cell at an end where fluid enters holds the temperature a little downstream of the end; the node holds that of the end.
+
+**Nodes.** What flows into a node mixes by heat capacity. The pump injects at the inlet temperature, `Configuration.FluidTemperature` (`HydraulicModel.SetInletTemperature` during a run). A node's storage is a dead volume with its own temperature, as in section 3.11.
+
+**Walls.**
+- String to annulus, at each annulus point, through the film of the bore, the steel and the film of the outer surface; the pipe stores no heat:
+
+$$
+q'=\frac{T_s-T_a}{R'},\qquad R'=\frac{1}{h_b\pi D_i}+\frac{\ln(D_o/D_i)}{2\pi k_w}+\frac{1}{h_p\pi D_o}
+$$
+
+  The string temperature is interpolated at the annulus point's MD, and the heat is given back to the two string points around it with the same weights.
+- Rock around each annulus and open-hole point (`FormationColumn`): radial conduction, implicit, cells spaced geometrically from the hole wall to 10 m (at least four hole radii), held at the undisturbed temperature there. The wall exchanges with the fluid through the film coefficient of the hole.
+- No casing or cement layers. Lumped string items and the lumped open hole exchange no heat.
+
+**Film coefficients** (`IConvectiveHeatTransferModel`, default `GnielinskiConvection`). Re and Pr with the apparent viscosity at $8|u|/D_h$ in a pipe and $12|u|/D_h$ in an annulus. Laminar below Re = 2300 (Nu = 4.364 in a pipe, the Kays–Leung table for each wall of an annulus), Gnielinski above $10^4$ with the Petukhov–Roizen factors of the two annulus walls, linear in between. Refreshed every second.
+
+**Properties.**
+- $c_p$ and $k$ linear in $T$ from the fluid description, or 2000 J/(kg·K) and 0.8 W/(m·K). Mixtures weight $c_p$ by mass and $k$ by volume.
+- Rock: `HydraulicFormationConductivity` (2.0 W/(m·K)), `HydraulicFormationHeatCapacity` (2.2·10⁶ J/(m³·K)). Steel: `HydraulicPipeWallConductivity` (45 W/(m·K)).
+- Density, rheology and sound speed follow the carried temperature.
+
+**Moving string.** The events of section 3.10 carry the temperatures and the rock columns over; a new stand holds mud at the inlet temperature.
+
+**Outputs** (`HydraulicModel`). `BottomholeTemperature` (the node outside the bit), `FlowOutTemperature`, `StringTemperatureAt`, `AnnulusTemperatureAt` and the heat balance `HeatBalance`: the heat of the fluid and of the rock, and what the pumps, the returns, the outer radius of the rock, friction and pressure work gave since the start.
 
 ## 4. Coupling between the models
 

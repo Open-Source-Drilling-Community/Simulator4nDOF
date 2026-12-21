@@ -18,6 +18,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private readonly NodeClusterSolver[] clusters;
         // Stage 11: carries the composition after each step; null with a single fluid
         private readonly CompositionTransport? transport;
+        // Stage 12: carries the transient temperature around each step; null with a prescribed temperature
+        private readonly ThermalTransport? thermal;
 
         /// <summary>A network of conduit branches and nodes, without lumped elements.</summary>
         /// <param name="branches">Conduit branches.</param>
@@ -82,6 +84,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     throw new ArgumentException("Every branch of a network must carry the same fluids.");
                 transport = new CompositionTransport(carrier.Fluids!, this.branches, this.nodes, this.links);
             }
+            // Stage 12: a transient temperature, which every branch must carry with the same settings
+            ConduitBranch? heated = this.branches.FirstOrDefault(branch => branch.HasTransientTemperature);
+            if (heated != null)
+            {
+                if (this.branches.Any(branch => !ReferenceEquals(branch.HeatTransfer, heated.HeatTransfer)))
+                    throw new ArgumentException("Every branch of a network must carry the same transient temperature (HydraulicSubModels.HeatTransfer).");
+                thermal = new ThermalTransport(heated.HeatTransfer!, heated.FluidPvt, heated.Fluids, this.branches, this.nodes, this.links);
+            }
             // Derived quantities of the initial state: link rates, node storage and external rates, time
             if (synchronize)
             {
@@ -90,8 +100,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             else
             {
                 Time = startTime;
-                // The nodes keep their composition; new ones start from their first branch end
+                // The nodes keep their composition and temperature; new ones start from their first branch end
                 transport?.Adopt();
+                thermal?.Adopt();
             }
         }
 
@@ -165,7 +176,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 node.Synchronize(time);
             // Stage 11: the batches take the masses of the state, the nodes the composition of their first branch end
             transport?.Initialize();
+            // Stage 12: the nodes start from the temperature of their first branch end, the heat balance from zero
+            thermal?.Initialize();
         }
+
+        /// <summary>True when the network carries a transient temperature (stage 12).</summary>
+        public bool HasTransientTemperature => thermal != null;
+
+        /// <summary>The heat balance since the state was set (stage 12); null with a prescribed temperature.</summary>
+        public NetworkHeatBalance? HeatBalance => thermal?.Balance;
 
         /// <summary>Number of fluids the network carries (stage 11); 1 with a single fluid.</summary>
         public int FluidCount => transport?.FluidCount ?? 1;
@@ -203,6 +222,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 throw new ArgumentOutOfRangeException(nameof(timeStep), "The time step must be positive and finite.");
             double newTime = Time + timeStep;
             transport?.BeginStep();
+            // Stage 12: the temperature of the new level first, so that the nodes solve with the densities at that
+            // temperature and the characteristics carry DT/Dt
+            thermal?.BeginStep(timeStep, Time);
             // 0. Interval sources of a moving geometry (stage 6), from the volumes of the two levels
             foreach (ConduitBranch branch in branches)
                 branch.PrepareStep(timeStep);
@@ -234,6 +256,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 node.Commit(timeStep);
             // 5. Stage 11: the composition moves with the masses the step carried
             transport?.EndStep();
+            // 6. Stage 12: Dp/Dt for the next step, the heat of the lumped elements and the mixing of the nodes
+            thermal?.EndStep(timeStep);
             Time = newTime;
         }
 

@@ -598,7 +598,8 @@
                 // Atmospheric [Pa]: the absolute pressure where the returns leave the annulus of an open well. A
                 // surface back pressure (MPD) is set per set point instead.
                 WellheadPressure = 101_325,
-                SurfacePipePressure = 300_000_000
+                // 0: the service estimates it, the pressure at the top of the string in steady circulation at the first set point
+                SurfacePipePressure = 0
             },
             InitialValues = new InitialValues()
             {

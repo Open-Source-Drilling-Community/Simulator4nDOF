@@ -1093,97 +1093,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
             }
             return output;
         }
-        public async Task<Configuration> InitializeAsync(Simulation simulation)
-        {
-            var contextualData = simulation.ContextualData ?? throw new Exception("Contextual data is required for the simulation.");
-            var resolvedContext = await ContextualDataResolver.ResolveAsync(simulation);
-            if (resolvedContext.Rig.MainRigMast?.TopDrive == null)
-            {
-                resolvedContext.Rig.MainRigMast ??= new RigMast();
-                resolvedContext.Rig.MainRigMast.TopDrive ??= new TopDrive();
-                resolvedContext.Rig.MainRigMast.TopDrive.TopDriveControllerType = TopDriveControllerType.StiffPIController;
-                resolvedContext.Rig.MainRigMast.TopDrive.ProportionalGain = 50;
-                resolvedContext.Rig.MainRigMast.TopDrive.IntegralGain = 5;
-            }
-            if (resolvedContext.BitRadius <= 0)
-            {
-                throw new Exception("Bit radius could not be derived from the drill string.");
-            }
-            if (resolvedContext.FluidDensity <= 0)
-            {
-                throw new Exception("Fluid density could not be derived from the drilling fluid description.");
-            }
-            var topDrive = resolvedContext.Rig.MainRigMast.TopDrive;
-            
-            var config = new Configuration()
-            {
-                DrillingFluidDescription = resolvedContext.DrillingFluidDescription,
-                Trajectory = resolvedContext.Trajectory,
-                SurveyRun = resolvedContext.SurveyRun,
-                DrillString = resolvedContext.DrillString,
-                PumpPressure = contextualData.SurfacePipePressure,
-                BitDepth = simulation.InitialValues.BitDepth,                             // [m]
-                FluidTemperature = contextualData.Temperature,                 // [K]
-                HoleDepth = simulation.InitialValues.HoleDepth,                           // [m]
-                TopOfStringPosition = simulation.InitialValues.TopOfStringPosition,                   // [m]
-                SurfaceRPM = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].SurfaceRPM : 0,            // [rad/s]
-                TopOfStringVelocity = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].TopOfStringVelocity : 0,         // [m/s] 
-                CasingSection = resolvedContext.CasingSection,
-                OpenHoleSection = resolvedContext.OpenHoleSection,
-                BitRadius = resolvedContext.BitRadius,                     // [m]
-                //SleeveDistancesFromBit = Vector<double>.Build.DenseOfArray(new double[] { 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700 }),
-                SleeveDistancesFromBit = Vector<double>.Build.DenseOfArray(new double[] { }),
-                SensorDistanceFromBit = simulation.Config.VirtualSensorPositionFromBit,
-                FluidDensity = resolvedContext.FluidDensity,                       // [kg/m3] Density of drilling mud
-                ElementLength = simulation.Config.LengthBetweenLumpedElements,
-                MinimumAxialElementLength = simulation.Config.MinimumAxialElementLength,
-                MinimumElementLength = simulation.Config.MinimumElementLength,
-                CoulombKineticFriction = simulation.Config.CoulombKineticFriction,
-                CoulombStaticFriction = simulation.Config.CoulombStaticFriction,
-                UseHeave = simulation.Config.UseHeave,
-                HeaveAmplitude = simulation.Config.HeaveAmplitude,
-                HeavePeriod = simulation.Config.HeavePeriod,
-                TopdriveStartupTime = simulation.Config.TopDriveStartupTime,
-                TopDriveController = (int)topDrive.TopDriveControllerType,
-                VFDFilterTimeconstantZTorque = topDrive.VFDFilterTimeConstant ?? 0.005,
-                EncoderTimeConstantZTorque = topDrive.EncoderTimeConstant ?? 0.002,
-                AccelerationFilterTimeConstantZTorque = topDrive.AccelerationFilterTimeConstant ?? 0.005,
-                TorqueHighPassFilterTimeConstantZTorque = topDrive.TorqueHighPassFilterTimeConstant ?? 20,
-                TorqueLowPassFilterTimeConstantZTorque = topDrive.TorqueLowPassFilterTimeConstant ?? 0.005,
-                AdditionalTuningFactorZTorque = topDrive.TuningFactor ?? 0.25,
-                InertiaCorrectionFactorZTorque = topDrive.InertiaCorrectionFactor ?? 1.00,
-                KpSoftTorqueSpeed = topDrive.ProportionalGain ?? 50,
-                KiSoftTorqueSpeed = topDrive.IntegralGain ?? 5,
-                TuningFrequenceySoftTorqueSpeed = topDrive.TuningFrequency ?? 0.2,
-                KpStiffAndZTorque = topDrive.ProportionalGain ?? 50,
-                KiStiffAndZTorque = topDrive.IntegralGain ?? 5,
-                SolverType = contextualData.SolverType,
-                WellheadPressure = contextualData.WellheadPressure,
-                GeothermalProperties = resolvedContext.GeothermalProperties,
-                // Transient hydraulic model (SurfacePipePressure above still feeds the static SimulatorFlow).
-                // Clients built from the generated model do not carry the defaults and send zeros: where zero is
-                // not a valid value (discharge coefficient, viscosity) it falls back to the default; a zero grid
-                // length or ramp time is valid and kept. Off (0) and Newtonian (0) are the enum defaults.
-                HydraulicCouplingMode = simulation.Config.HydraulicCouplingMode,
-                // Negative → 0: the grid is then derived from the time step alone
-                HydraulicGridLength = Math.Max(simulation.Config.HydraulicGridLength, 0.0),
-                // Negative → the 5 s default; 0 means the boundary conditions jump to each set point at once
-                HydraulicPumpRampTime = simulation.Config.HydraulicPumpRampTime >= 0 ? simulation.Config.HydraulicPumpRampTime : 5.0,
-                // C_d must lie in (0, 1]; anything else → 0.95
-                BitNozzleDischargeCoefficient = simulation.Config.BitNozzleDischargeCoefficient is > 0 and <= 1 ? simulation.Config.BitNozzleDischargeCoefficient : 0.95,
-                HydraulicRheologyModel = simulation.Config.HydraulicRheologyModel,
-                // Non-positive → the 0.02 Pa·s default
-                HydraulicViscosity = simulation.Config.HydraulicViscosity > 0 ? simulation.Config.HydraulicViscosity : 0.02,
-                // None (0) is the enum default; the correction acts in mode OneWay only
-                HydraulicAnnularCorrection = simulation.Config.HydraulicAnnularCorrection,
-                // The first set point: the hydraulic model starts in steady circulation at this rate and back
-                // pressure; Solver.OuterStep then applies every set point, this one included, step by step
-                FlowRate = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].FlowRate : 0,
-                SurfaceBackPressure = simulation.SetPointsList?.Count > 0 ? simulation.SetPointsList[0].SurfaceBackPressure : 0
-            };
-
-            return config;
-        }
+        /// <summary>
+        /// Configuration of the simulation, with its contextual data resolved from the microservices; see
+        /// <see cref="SimulationConfigurationFactory"/> for the surface pressures it estimates.
+        /// </summary>
+        public Task<Configuration> InitializeAsync(Simulation simulation) => SimulationConfigurationFactory.CreateAsync(simulation);
 
         private Profiles CreateProfile(double time, Output output, State state, SimulationParameters parameters, Input input, Configuration config)
         {

@@ -6,6 +6,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
 {
     public class Configuration
     {
+        /// <summary>
+        /// Copy of every field; the referenced objects (drill string, trajectory, fluid, vectors…) are shared, not
+        /// copied. For a variant of a configuration whose scalar fields change, as in Setup.DrillingSetupEstimator.
+        /// </summary>
+        public Configuration ShallowCopy() => (Configuration)MemberwiseClone();
+
         public double TimeStep = 0.01;                      // TimeStep, [s] sampling frequency of outer loop
         public bool UseMudMotor = false;                    // true - simulate with PDM downhole motor, false - no downhole motor
         public bool UsePipeMovementReconstruction = true;   // true - compute accelerations and bending moments at a specified sensor location along the string using pipe movement reconstruction, false - no acceleration and bending moment calculations
@@ -44,7 +50,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
 
         public double TopDriveMomentOfInertia = 2900;       // [kg.m^2] Top drive mass moment of inertia
         public double FluidDamping = 3000.0;                // [N.s/m] Fluid damping coefficient for lateral dynamics
-        public double FluidTemperature {get; set;} = 323;       // [K] mud inlet temperature, from ContextualData.Temperature (not used yet)
+        public double FluidTemperature {get; set;} = 323;       // [K] mud inlet temperature, from ContextualData.Temperature: the suction density, and the inlet of the transient temperature (stage 12)
         public double CoulombStaticFriction = 0.3;          // [-] Coulomb static friction coefficient, f.mu_s_factor
         public double CoulombKineticFriction = 0.2;         // [-] coulomb kinetic friction coefficient, f.mu_k_factor
         public double Stribeck = 5;                         // [s/rad] Parameter controlling smoothness of transition from static to kinetic friction (Stribeck model)
@@ -142,6 +148,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // Eccentricity and rotation factors on the annular friction (stage 7). They need the position and rotation
         // of the string, so they act in modes OneWay and TwoWay only; the factory selects no correction in the other modes.
         public HydraulicAnnularCorrection HydraulicAnnularCorrection = HydraulicAnnularCorrection.None;
+        // Stage 12, transient temperature. Off keeps the prescribed field of stages 2 to 11 (the mud at the geothermal
+        // temperature of its depth), bit for bit. On, the temperature is a state of the hydraulic model: carried with the
+        // flow, heated by friction and compression, exchanging heat across the pipe wall and with the rock, which conducts it
+        // radially; the pumps inject mud at FluidTemperature, c_p and k of the mud come from DrillingFluidDescription, the
+        // undisturbed rock temperature from GeothermalProperties. Not in the service API yet.
+        public bool HydraulicTransientTemperature = false;
+        public double HydraulicFormationConductivity = 2.0;          // [W/(m.K)] thermal conductivity of the rock
+        public double HydraulicFormationHeatCapacity = 2.2e6;        // [J/(m3.K)] volumetric heat capacity of the rock
+        public double HydraulicPipeWallConductivity = 45.0;          // [W/(m.K)] thermal conductivity of the pipe wall (steel)
         // First set point, copied by the service from the first entry of the set-point list: the hydraulic model
         // starts in steady circulation at this rate and back pressure. Later set points reach it through
         // Solver.OuterStep.

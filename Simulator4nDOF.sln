@@ -33,6 +33,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Simulator", "Simulator\Simu
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SimulatorTest", "SimulatorTest\SimulatorTest.csproj", "{119D048C-E817-4EC5-9018-D04877882251}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FieldRunner", "FieldRunner\FieldRunner.csproj", "{7A589967-EDC7-4669-90C4-848F21FD6658}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -75,6 +77,10 @@ Global
 		{119D048C-E817-4EC5-9018-D04877882251}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{119D048C-E817-4EC5-9018-D04877882251}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{119D048C-E817-4EC5-9018-D04877882251}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7A589967-EDC7-4669-90C4-848F21FD6658}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7A589967-EDC7-4669-90C4-848F21FD6658}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7A589967-EDC7-4669-90C4-848F21FD6658}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7A589967-EDC7-4669-90C4-848F21FD6658}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

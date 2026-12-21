@@ -75,7 +75,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// new level (state and geometry) current and re-evaluates the properties and sources there.
     /// </para>
     /// </remarks>
-    public sealed class ConduitBranch
+    public sealed partial class ConduitBranch
     {
         // Closure laws, taken once from the sub-model container: the solver only talks to interfaces. The pipe
         // and annulus laws are both kept for the pieces of a wellbore interval.
@@ -341,6 +341,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 for (int j = 0; j < intervalCount; j++)
                     intervalComposition[j * fluidCount] = 1.0;
             }
+
+            // Stage 12: with a transient temperature, the branch carries the arrays of the thermal step
+            if (subModels.HeatTransfer != null)
+                AllocateThermal(subModels.HeatTransfer, points);
 
             // A neutral initial state, atmospheric pressure and no flow, so that every property is defined
             // until SetState, InitializeAtRest or InitializeSteadyFlow sets the real one
@@ -1636,6 +1640,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         private void RefreshTemperature(double time)
         {
+            // Stage 12: once the thermal step has run, the temperature is a state of the branch, which the thermal model
+            // no longer sets; only the midpoints follow the grid points
+            if (temperatureIsState)
+            {
+                RefreshMidTemperature();
+                return;
+            }
             // Temperature and its derivatives at every grid point, from the thermal model at the point's TVD;
             // ∂T/∂s needs dz/ds of the conduit there
             for (int i = 0; i <= intervalCount; i++)
@@ -1709,6 +1720,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             // s₁* = s₁ − (∂ρ/∂T)·DT/Dt; s₁ = 0 here (the interval volume sources are added at the foot). DT/Dt
             // follows the fluid with its absolute velocity, w + v in a branch that follows the pipe
+            // Stage 12: with a transient temperature, DT/Dt is that of the last thermal step
+            if (materialRate != null)
+            {
+                thermalSource[i] = -state.DensityTemperatureDerivative * materialRate[i];
+                return;
+            }
             double absoluteVelocity = frameVelocity != null ? velocity[i] + frameVelocity[i] : velocity[i];
             thermalSource[i] = -state.DensityTemperatureDerivative * (temperatureTimeDerivative[i] + absoluteVelocity * temperatureAbscissaDerivative[i]);
         }

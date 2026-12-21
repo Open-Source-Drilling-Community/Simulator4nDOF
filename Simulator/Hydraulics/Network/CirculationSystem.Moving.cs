@@ -2,6 +2,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Coupling;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Geometry;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditions;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Thermal;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
@@ -218,6 +219,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 double step = piecesLeft == 1 ? remaining : remaining / piecesLeft;
                 // Geometry of the new level: positions, volumes, pieces, storages, heads of the links
                 UpdateGeometry(time + step, current: false);
+                // Stage 12: the string conduits slid along the annulus, which exchanges heat with them
+                if (Network.HasTransientTemperature)
+                    ConfigureThermalWalls();
                 Network.Step(step);
                 // Inputs of the annular correction outside its fitted ranges, while the grid is that of the step
                 CollectCorrectionRanges(Network.Time);
@@ -300,6 +304,15 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             branch.SetFullState(p, u, u, cav, time);
             branch.MarchSteadyTowardsInlet(first, PumpNode.ExternalMassRate, time);
+            if (old.HasTransientTemperature)
+            {
+                // Stage 12: the old part keeps its temperature at its material MDs; the new part holds mud from the pits
+                var t = new double[points];
+                double pumped = PumpNode.ExternalTemperature ?? old.Temperature[0];
+                for (int i = 0; i < points; i++)
+                    t[i] = i < first ? pumped : old.TemperatureAt(stringPath[0].TopDepth + branch.Abscissa[i] - oldTopDepth);
+                branch.SetTemperatureState(t);
+            }
             if (oldLayout != null)
             {
                 // Stage 11: the old part keeps its fluids at their material MDs; the new part holds what the pump injects
@@ -314,6 +327,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 CarryDrift(drift, branch, null);
             }
 
+            // Stage 12: the annulus exchanges heat with the new top conduit
+            if (old.HasTransientTemperature)
+                ConfigureThermalWalls();
             Network = HydraulicNetwork.Rebuild(AllBranches(), AllNodes().ToList(), networkLinks, definition.Grid.TargetCourantNumber, time);
             double change = Network.Mass - massBefore;
             StringElementMass += change;
@@ -550,11 +566,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 stringPath[k].TopDepth = origin;
                 stringPath[k].BottomDepth = kin.DepthAt(map.PointElement[^1], map.PointFraction[^1]);
             }
-            // Nodes that hold their own fluid move with the string
+            // Nodes that hold their own fluid move with the string; a transient temperature (stage 12) moves with them
+            bool transient = Network?.HasTransientTemperature == true;
             foreach (var (node, material) in ownFluidNodes)
             {
                 double z = tvd(MaterialToDepth(material));
-                node.MoveOwnFluid(TemperatureAt(MaterialToDepth(material), time), z);
+                node.MoveOwnFluid(transient ? double.NaN : TemperatureAt(MaterialToDepth(material), time), z);
             }
             // The nozzles join N1 at the bit to N2 at its grid point: the head between them
             BitLink.VerticalDepthChange = tvd(wellboreDepth[bitPoint]) - tvd(kin.BitDepth);
@@ -774,7 +791,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             segment.InnerWallVelocity = -pieceVelocity[p];
             segment.Length = 1.0;
             double pressure = AnnulusPressureAt(measuredDepth);
-            double temperature = TemperatureAt(measuredDepth, Network.Time);
+            double temperature = Network.HasTransientTemperature ? AnnulusTemperatureAt(measuredDepth) : TemperatureAt(measuredDepth, Network.Time);
             double velocity = AnnulusVelocityAt(measuredDepth);
             double density = AnnulusDensityAt(measuredDepth);
             (double inner, _) = ConduitFriction.WallStresses(segment, definition.SubModels.AnnulusFriction, definition.SubModels.AnnularCorrection,
@@ -1020,6 +1037,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     known[i] = true;
                 }
             }
+            // Stage 12: the temperature along the wellbore grid and the rock around it, before the points without a state
+            // are filled
+            double[]? wellboreTemperature = oldAnnulus.HasTransientTemperature ? CollectWellboreTemperature(oldAnnulus, oldOpenHole, oldBitPoint, last, known, time) : null;
+            FormationColumn?[]? wellboreRock = wellboreTemperature != null ? CollectWellboreRock(oldAnnulus, oldOpenHole, oldBitPoint, last) : null;
             // Points without a state (inside the lumped open hole, or new at the bottom): hydrostatic from above
             for (int i = 1; i <= last; i++)
             {
@@ -1035,7 +1056,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             UpdatePieces();
             SweepWellbore(Math.Max(kinematics.HoleDepth, wellboreDepth[^1]));
             double Area(int j) => FluidVolume(j) / (wellboreDepth[j + 1] - wellboreDepth[j]);
-            double Density(int i) => definition.SubModels.LiquidPvt.Density(pressure[i], TemperatureAt(wellboreDepth[i], time));
+            double Density(int i) => definition.SubModels.LiquidPvt.Density(pressure[i], wellboreTemperature?[i] ?? TemperatureAt(wellboreDepth[i], time));
             // N2 moves down: interval [k, k+1] joins the annulus and carries its flux
             for (int k = oldBitPoint; k < newBitPoint; k++)
             {
@@ -1118,6 +1139,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             if (wellboreLayout != null)
                 CarryDrift(drift, annulus, openHole);
+            if (wellboreTemperature != null)
+            {
+                // Stage 12: the fluid keeps its temperature at its grid point, the rock its temperatures at its MD
+                annulus.SetTemperatureState(Enumerable.Range(0, newBitPoint + 1).Select(a => wellboreTemperature[newBitPoint - a]).ToArray());
+                openHole?.SetTemperatureState(Enumerable.Range(0, last - newBitPoint + 1).Select(o => wellboreTemperature[newBitPoint + o]).ToArray());
+                ConfigureThermalWalls();
+                for (int a = 0; a <= newBitPoint; a++)
+                    CarryRock(annulus.FormationAt(a), wellboreRock![newBitPoint - a]);
+                if (openHole != null)
+                {
+                    for (int o = 0; o <= last - newBitPoint; o++)
+                        CarryRock(openHole.FormationAt(o), wellboreRock![newBitPoint + o]);
+                }
+            }
             Network = HydraulicNetwork.Rebuild(AllBranches(), AllNodes().ToList(), networkLinks, definition.Grid.TargetCourantNumber, time);
             if (wellboreLayout != null && BitOutletNode.CarriesComposition)
             {
@@ -1190,6 +1225,57 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (reverse)
                 slice.Reverse();
             return slice;
+        }
+
+        /// <summary>
+        /// Stage 12: the fluid temperature at every point of the wellbore grid, from the outlet down: the annulus and the open
+        /// hole where they held the point, the storage of N2 for a lumped open hole, the deepest fluid for points appended
+        /// at the bottom since.
+        /// </summary>
+        private double[] CollectWellboreTemperature(ConduitBranch annulus, ConduitBranch? openHole, int bit, int last, bool[] held, double time)
+        {
+            var temperature = new double[last + 1];
+            int deepest = 0;
+            for (int a = 0; a <= bit; a++)
+                temperature[bit - a] = annulus.Temperature[a];
+            deepest = bit;
+            if (openHole != null)
+            {
+                for (int o = 1; o <= openHole.IntervalCount && bit + o <= last; o++)
+                {
+                    temperature[bit + o] = openHole.Temperature[o];
+                    deepest = bit + o;
+                }
+            }
+            double stored = BitOutletNode.StorageTemperature;
+            for (int i = 0; i <= last; i++)
+            {
+                if (held[i] || i <= deepest)
+                    continue;
+                temperature[i] = openHole == null && stored > 0.0 ? stored : temperature[deepest] > 0.0 ? temperature[deepest] : TemperatureAt(wellboreDepth[i], time);
+            }
+            return temperature;
+        }
+
+        /// <summary>Stage 12: the rock around every point of the wellbore grid, from the branches that held it.</summary>
+        private static FormationColumn?[] CollectWellboreRock(ConduitBranch annulus, ConduitBranch? openHole, int bit, int last)
+        {
+            var rock = new FormationColumn?[last + 1];
+            for (int a = 0; a <= bit; a++)
+                rock[bit - a] = annulus.FormationAt(a);
+            if (openHole != null)
+            {
+                for (int o = 0; o <= openHole.IntervalCount && bit + o <= last; o++)
+                    rock[bit + o] ??= openHole.FormationAt(o);
+            }
+            return rock;
+        }
+
+        /// <summary>Stage 12: a new column of rock takes the temperatures of the old one at the same MD.</summary>
+        private static void CarryRock(FormationColumn? target, FormationColumn? source)
+        {
+            if (target != null && source != null && !ReferenceEquals(target, source) && target.CellCount == source.CellCount)
+                target.CopyFrom(source);
         }
 
         /// <summary>Length-weighted mean of the mass fractions of pieces.</summary>

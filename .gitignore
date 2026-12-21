@@ -413,3 +413,6 @@ Simulator4nDOF-Architecture.svg
 LateralTrajectoryCoupling.md
 HydraulicModelIntegrationPlan.md
 **/Plans/**
+# Output of the field runner (FieldRunner/), by default under the working directory
+**/FieldRunnerResults/
+**/Plans/**

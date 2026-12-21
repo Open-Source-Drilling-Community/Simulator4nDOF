@@ -1,5 +1,6 @@
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
+using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Thermal;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Composition
 {
@@ -7,7 +8,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Compositi
     /// <param name="Name">Name used in messages and outputs.</param>
     /// <param name="Pvt">Equation of state ρ(p, T).</param>
     /// <param name="Rheology">Rheology at the local pressure and temperature.</param>
-    public sealed record HydraulicFluid(string Name, ILiquidPvtModel Pvt, IRheologyProvider Rheology);
+    /// <param name="ThermalProperties">
+    /// c_p and k of the fluid for the transient temperature of stage 12; null takes those of the drilling fluid
+    /// (<see cref="HeatTransferSettings.Fluid"/>).
+    /// </param>
+    public sealed record HydraulicFluid(string Name, ILiquidPvtModel Pvt, IRheologyProvider Rheology, FluidThermalProperties? ThermalProperties = null);
 
     /// <summary>
     /// The liquids of a simulation and the laws of their mixtures (stage 11 of the integration plan). Fluid 0 is the
@@ -65,6 +70,45 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Compositi
 
         /// <summary>Rheology of fluid <paramref name="fluid"/>.</summary>
         public IRheologyProvider Rheology(int fluid) => rheology[fluid];
+
+        /// <summary>
+        /// Specific heat capacity of a mixture, Σ w_k·c_p,k(T) [J/(kg·K)] (stage 12): mass fractions weight specific
+        /// quantities. A fluid without thermal properties of its own takes <paramref name="fallback"/>.
+        /// </summary>
+        public double SpecificHeatCapacity(double temperature, ReadOnlySpan<double> composition, FluidThermalProperties fallback)
+        {
+            int pure = PureFluid(composition);
+            if (pure >= 0)
+                return (fluids[pure].ThermalProperties ?? fallback).SpecificHeatCapacity(temperature);
+            double sum = 0.0;
+            for (int k = 0; k < composition.Length; k++)
+            {
+                if (composition[k] > 0.0)
+                    sum += composition[k] * (fluids[k].ThermalProperties ?? fallback).SpecificHeatCapacity(temperature);
+            }
+            return sum;
+        }
+
+        /// <summary>
+        /// Thermal conductivity of a mixture [W/(m·K)] (stage 12), the mean of those of the fluids weighted by their volume
+        /// fractions at (p, T). A fluid without thermal properties of its own takes <paramref name="fallback"/>.
+        /// </summary>
+        public double ThermalConductivity(double pressure, double temperature, ReadOnlySpan<double> composition, FluidThermalProperties fallback)
+        {
+            int pure = PureFluid(composition);
+            if (pure >= 0)
+                return (fluids[pure].ThermalProperties ?? fallback).ThermalConductivity(temperature);
+            double sum = 0.0, volume = 0.0;
+            for (int k = 0; k < composition.Length; k++)
+            {
+                if (!(composition[k] > 0.0))
+                    continue;
+                double share = composition[k] / pvt[k].Density(pressure, temperature);
+                sum += share * (fluids[k].ThermalProperties ?? fallback).ThermalConductivity(temperature);
+                volume += share;
+            }
+            return sum / volume;
+        }
 
         /// <summary>The composition of fluid <paramref name="fluid"/> alone: 1 for it, 0 for the others.</summary>
         public double[] Pure(int fluid)

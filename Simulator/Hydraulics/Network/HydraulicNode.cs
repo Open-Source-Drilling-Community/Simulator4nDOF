@@ -44,7 +44,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         // Fluid of a node without branch ends, which links only join
         private ILiquidPvtModel? ownPvt;
         private double ownTemperature = double.NaN;
+        // The temperature of the new level, which the thermal step of stage 12 sets; equal to ownTemperature otherwise
+        private double nextOwnTemperature = double.NaN;
         private double ownVerticalDepth = double.NaN;
+
+        // Stage 12, transient temperature (unused otherwise): what flows through the node, what its storage holds, what a
+        // mass-rate condition injects (NaN: the node's own), and the temperature of the current level, the reference of the
+        // storage term while the branch ends already hold the temperature of the new level
+        private bool carriesTemperature;
+        private double flowTemperature = double.NaN;
+        private double storageTemperature = double.NaN;
+        private double externalTemperature = double.NaN;
+        private double levelTemperature = double.NaN;
         private double ownPressure = double.NaN;
         private double nextOwnPressure = double.NaN;
 
@@ -136,11 +147,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         }
 
         /// <summary>Moves a node that holds its own fluid, which a moving string carries (stage 6).</summary>
+        /// <param name="temperature">Temperature of the thermal model at the new position [K]; NaN keeps the temperature, which
+        /// a transient temperature (stage 12) carries.</param>
+        /// <param name="verticalDepth">TVD of the new position [m].</param>
         internal void MoveOwnFluid(double temperature, double verticalDepth)
         {
             if (ownPvt == null)
                 return;
-            ownTemperature = temperature;
+            if (!double.IsNaN(temperature))
+            {
+                ownTemperature = temperature;
+                nextOwnTemperature = temperature;
+            }
             ownVerticalDepth = verticalDepth;
         }
 
@@ -179,6 +197,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (!double.IsFinite(verticalDepth))
                 throw new ArgumentOutOfRangeException(nameof(verticalDepth), "The vertical depth must be finite.");
             ownTemperature = temperature;
+            nextOwnTemperature = temperature;
             ownVerticalDepth = verticalDepth;
             return this;
         }
@@ -217,7 +236,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// Density of the fluid the storage holds at the current level [kg/m³]: the reference of the storage term. That of the
         /// first branch end with a single fluid; with several (stage 11), that of the storage's own composition.
         /// </summary>
-        internal double StorageReferenceDensity => fluids == null ? Density : fluids.Density(Pressure, Temperature, storageComposition);
+        internal double StorageReferenceDensity => fluids == null ? Density : fluids.Density(Pressure, carriesTemperature ? levelTemperature : Temperature, storageComposition);
 
         /// <summary>Temperature at the node [K], at the current level: that of the first branch end.</summary>
         public double Temperature => ends.Count > 0 ? ends[0].Branch.EndTemperature(ends[0].End) : ownTemperature;
@@ -228,7 +247,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <summary>Density of the fluid at the node at a trial pressure [kg/m³].</summary>
         internal double DensityAt(double pressure) => ends.Count > 0
             ? ends[0].Branch.EndDensity(ends[0].End, pressure)
-            : fluids != null ? fluids.Density(pressure, ownTemperature, composition) : ownPvt!.Density(pressure, ownTemperature);
+            : fluids != null ? fluids.Density(pressure, nextOwnTemperature, composition) : ownPvt!.Density(pressure, nextOwnTemperature);
+
+        /// <summary>Temperature at the node at the level being built [K]: that of the first branch end, or the node's own.</summary>
+        private double NextTemperature => ends.Count > 0 ? ends[0].Branch.EndTemperature(ends[0].End) : nextOwnTemperature;
 
         /// <summary>
         /// Mass held by the storage volume at the current level, less the liquid that a vapour cavity displaces
@@ -349,7 +371,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (fluids != null)
             {
                 // Stage 11: the fluid the storage holds
-                LiquidPvtState stored = fluids.Evaluate(trialPressure, Temperature, storageComposition);
+                LiquidPvtState stored = fluids.Evaluate(trialPressure, NextTemperature, storageComposition);
                 density = stored.Density;
                 densityPressureDerivative = stored.DensityPressureDerivative;
             }
@@ -361,7 +383,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             else
             {
-                var state = ownPvt!.Evaluate(trialPressure, ownTemperature);
+                var state = ownPvt!.Evaluate(trialPressure, nextOwnTemperature);
                 density = state.Density;
                 densityPressureDerivative = state.DensityPressureDerivative;
             }
@@ -499,6 +521,66 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // A node without branch ends keeps its pressure itself
             if (HoldsOwnPressure)
                 ownPressure = nextOwnPressure;
+            // ...and its temperature (stage 12; unchanged otherwise); the temperature of the new level is the current one
+            ownTemperature = nextOwnTemperature;
+            if (carriesTemperature)
+                levelTemperature = Temperature;
+        }
+
+        // ------------------------------------------------------------------------------------------------
+        // Transient temperature (stage 12), kept by the network's ThermalTransport
+        // ------------------------------------------------------------------------------------------------
+
+        /// <summary>True when the network carries a transient temperature through the node.</summary>
+        internal bool CarriesTemperature => carriesTemperature;
+
+        /// <summary>
+        /// Temperature of what flows through the node [K]: the mixture of what flowed into it over the last step, which every
+        /// conduit and link that the node feeds receives. With a prescribed temperature, <see cref="Temperature"/>.
+        /// </summary>
+        public double FlowTemperature => carriesTemperature ? flowTemperature : Temperature;
+
+        /// <summary>Temperature of what the node's storage holds [K] (stage 12).</summary>
+        internal double StorageTemperature
+        {
+            get => storageTemperature;
+            set => storageTemperature = value;
+        }
+
+        /// <summary>Sets the temperature of what flows through the node [K].</summary>
+        internal void SetFlowTemperature(double value) => flowTemperature = value;
+
+        /// <summary>
+        /// Temperature of what a mass-rate condition injects into the node [K] (stage 12), for example the mud the pump takes
+        /// from the pits; null injects what flows through the node.
+        /// </summary>
+        public double? ExternalTemperature => double.IsNaN(externalTemperature) ? null : externalTemperature;
+
+        /// <summary>Sets the temperature of what a mass-rate condition injects [K]; null for what flows through the node.</summary>
+        public void SetExternalTemperature(double? temperature)
+        {
+            if (temperature is double value && (!(value > 0.0) || double.IsInfinity(value)))
+                throw new ArgumentOutOfRangeException(nameof(temperature), "The temperature must be a positive absolute temperature.");
+            externalTemperature = temperature ?? double.NaN;
+        }
+
+        /// <summary>Starts the temperatures of the node from the temperature it has now (a new state).</summary>
+        internal void InitializeTemperature()
+        {
+            carriesTemperature = true;
+            flowTemperature = Temperature;
+            storageTemperature = Temperature;
+            levelTemperature = Temperature;
+        }
+
+        /// <summary>The temperature of the current level after an event replaced the branches at the node.</summary>
+        internal void RefreshLevelTemperature() => levelTemperature = Temperature;
+
+        /// <summary>Before the hydraulic step: a node that holds its own fluid takes the temperature of what flows through it.</summary>
+        internal void BeginThermalStep()
+        {
+            if (ownPvt != null && flowTemperature > 0.0)
+                nextOwnTemperature = flowTemperature;
         }
 
         /// <summary>Solves the node pressure at the new level and sets the attached branch ends; for nodes without links.</summary>

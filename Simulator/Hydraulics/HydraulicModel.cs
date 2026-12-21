@@ -566,8 +566,38 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics
                     : null,
                 // Stage 10: an MPD choke at the annulus outlet, with a back-pressure pump upstream of it
                 OutletChoke = configuration.HydraulicChokeArea > 0.0 ? new Network.LumpedElements.Choke(configuration.HydraulicChokeArea) : null,
-                BackPressurePump = backPressurePump
+                BackPressurePump = backPressurePump,
+                // Stage 12: with a transient temperature, the pumps inject the mud at its inlet temperature
+                InletTemperature = configuration.FluidTemperature
             });
+
+        // ------------------------------------------------------------------------------------------------
+        // Transient temperature (stage 12)
+        // ------------------------------------------------------------------------------------------------
+
+        /// <summary>True when the temperature is a state of the model (Configuration.HydraulicTransientTemperature).</summary>
+        public bool HasTransientTemperature => Circulation.Network.HasTransientTemperature;
+
+        /// <summary>Temperature of the mud the pumps inject [K]; NaN with a prescribed temperature.</summary>
+        public double InletTemperature => Circulation.InletTemperature;
+
+        /// <summary>Sets the temperature of the mud the pumps inject from now on [K].</summary>
+        public void SetInletTemperature(double temperature) => Circulation.SetInletTemperature(temperature);
+
+        /// <summary>Temperature inside the string at an MD [K].</summary>
+        public double StringTemperatureAt(double measuredDepth) => Circulation.StringTemperatureAt(measuredDepth);
+
+        /// <summary>Temperature in the annulus at an MD [K].</summary>
+        public double AnnulusTemperatureAt(double measuredDepth) => Circulation.AnnulusTemperatureAt(measuredDepth);
+
+        /// <summary>Temperature of the mud at the bottom of the hole, at N2 outside the bit [K].</summary>
+        public double BottomholeTemperature => Circulation.BitOutletNode.FlowTemperature;
+
+        /// <summary>Temperature of the returns at the annulus outlet [K].</summary>
+        public double FlowOutTemperature => Circulation.AnnulusOutletNode.FlowTemperature;
+
+        /// <summary>The heat balance since the start (stage 12); null with a prescribed temperature.</summary>
+        public Network.NetworkHeatBalance? HeatBalance => Circulation.Network.HeatBalance;
 
         /// <summary>
         /// The mud motor of mode TwoWay (stage 9), calibrated on the speed-torque curve of the mechanics at its nominal

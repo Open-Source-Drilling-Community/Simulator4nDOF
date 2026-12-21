@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using NORCE.Drilling.Simulator4nDOF.Model;
 using NORCE.Drilling.Simulator4nDOF.ModelShared;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Pvt;
@@ -23,8 +22,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
         public OpenHoleSection? OpenHoleSection { get; init; }
     }
 
+    /// <summary>
+    /// Loads the data that the contextual data of a simulation refers to from the microservices.
+    /// </summary>
+    /// <remarks>
+    /// The field runner (FieldRunner/) compiles this file too, with its own <c>APIUtils</c>: keep it free of anything
+    /// that only the service has.
+    /// </remarks>
     internal static class ContextualDataResolver
     {
+        private const double AtmosphericPressure = NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.HydraulicConventions.AtmosphericPressure;
+
         public static async Task<ResolvedContextualData> ResolveAsync(Simulation simulation)
         {
             ArgumentNullException.ThrowIfNull(simulation);
@@ -53,7 +61,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
         
             var casingSection = ResolveCasingSection(wellBoreArchitecture, contextualData.CasingID);
             var openHoleSection = ResolveOpenHoleSection(wellBoreArchitecture, contextualData.CasingID);
-            var fluidDensity = ResolveFluidDensity(drillingFluidDescription, contextualData.Temperature, contextualData.SurfacePipePressure);
+            // A surface pipe pressure that is not positive is estimated later (SimulationConfigurationFactory): the
+            // density is then that at the wellhead pressure, or at atmospheric pressure
+            double densityPressure = contextualData.SurfacePipePressure > 0 ? contextualData.SurfacePipePressure
+                : contextualData.WellheadPressure > 0 ? contextualData.WellheadPressure : AtmosphericPressure;
+            var fluidDensity = ResolveFluidDensity(drillingFluidDescription, contextualData.Temperature, densityPressure);
             var bitRadius = ResolveBitRadius(drillString);
 
             return new ResolvedContextualData

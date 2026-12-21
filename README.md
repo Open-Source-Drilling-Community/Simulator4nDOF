@@ -64,6 +64,10 @@ The solution is composed of:
 - **WebApp**
   - microservice web app client that manages data associated with Simulator4nDOF and allow to interact with the microservice
   - *dependencies* = ModelShared
+- **FieldRunner**
+  - console application that runs the simulator on every wellbore of a field (by default Ullandhaug), with the data of the OSDC microservices, read only; see *FieldRunner/README.md*
+  - compiles the service's `ContextualDataResolver` and `SimulationConfigurationFactory`, so a well is configured as the service configures it
+  - *dependencies* = Model, Simulator
 - **home** (auto-generated)
   - data are persisted in the microservice container using the Sqlite database located at *home/Simulator4nDOF.db*
 

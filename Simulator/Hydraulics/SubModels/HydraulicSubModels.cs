@@ -30,8 +30,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         /// <summary>Wall friction of annular sections.</summary>
         public required IWallFrictionModel AnnulusFriction { get; init; }
 
-        /// <summary>Temperature field.</summary>
+        /// <summary>
+        /// Temperature field: the temperature of the fluid while <see cref="HeatTransfer"/> is null (a prescribed field, stages
+        /// 2 to 11); with a transient temperature, the undisturbed temperature of the rock, which is also the initial
+        /// temperature of the fluid.
+        /// </summary>
         public required IThermalModel Thermal { get; init; }
+
+        /// <summary>
+        /// The transient temperature of stage 12 (derivation note D5): the temperature becomes a state of the conduits,
+        /// carried with the flow and exchanging heat with the pipe, the annulus and the rock. Null (the default) keeps the
+        /// prescribed field of <see cref="Thermal"/>, and the solver then runs no thermal code at all.
+        /// </summary>
+        public HeatTransferSettings? HeatTransfer { get; init; }
 
         /// <summary>
         /// Correction of the annular friction for the eccentricity and the rotation of the string (stage 7). It acts on

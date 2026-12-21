@@ -49,7 +49,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 IRheologyProvider fluidRheology = configuration.HydraulicRheologyModel == HydraulicRheologyModel.Newtonian
                     ? new ConstantRheologyProvider(new NewtonianRheology(configuration.HydraulicViscosity))
                     : RheologyProviderFromFits.FromFlowCurve(description.FlowCurve, configuration.HydraulicRheologyModel);
-                additionalFluids.Add(new HydraulicFluid($"fluid {k + 1}", new PolynomialPvt(fluidCoefficients), fluidRheology));
+                // Stage 12: with a transient temperature, each fluid takes c_p and k from its own description
+                additionalFluids.Add(new HydraulicFluid($"fluid {k + 1}", new PolynomialPvt(fluidCoefficients), fluidRheology,
+                    configuration.HydraulicTransientTemperature ? FluidThermalProperties.FromDescription(description) : null));
             }
             return new HydraulicSubModels
             {
@@ -71,8 +73,31 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 AnnularCorrection = configuration.HydraulicCouplingMode is HydraulicCouplingMode.OneWay or HydraulicCouplingMode.TwoWay
                     && configuration.HydraulicAnnularCorrection == HydraulicAnnularCorrection.EccentricityAndRotation
                     ? new EccentricityRotationCorrection()
-                    : NoAnnularCorrection.Instance
+                    : NoAnnularCorrection.Instance,
+                // Stage 12: the transient temperature, when asked for; the thermal field above is then the undisturbed
+                // temperature of the rock and the initial temperature of the mud
+                HeatTransfer = HeatTransferFor(configuration)
                 // VapourPressure keeps its default, HydraulicConventions.DefaultVapourPressure (2.3 kPa)
+            };
+        }
+
+        /// <summary>
+        /// The heat-transfer settings of the transient temperature (stage 12), or null for the prescribed field: c_p and k of
+        /// the mud from its description, the rock and pipe properties of the configuration, Gnielinski's film coefficients.
+        /// </summary>
+        public static HeatTransferSettings? HeatTransferFor(Configuration configuration)
+        {
+            if (!configuration.HydraulicTransientTemperature)
+                return null;
+            return new HeatTransferSettings
+            {
+                Fluid = FluidThermalProperties.FromDescription(configuration.DrillingFluidDescription),
+                PipeWallConductivity = configuration.HydraulicPipeWallConductivity,
+                Formation = new FormationThermalProperties
+                {
+                    Conductivity = configuration.HydraulicFormationConductivity,
+                    VolumetricHeatCapacity = configuration.HydraulicFormationHeatCapacity
+                }
             };
         }
     }
