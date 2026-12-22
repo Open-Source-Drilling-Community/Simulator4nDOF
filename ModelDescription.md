@@ -666,7 +666,7 @@ $$
 $$
 
   - The factors for eccentricity and rotation use $Re'$, $n'$ and $w$ of the flow at $u-V_c$.
-- **Yield stress at rest** (`Network/ConduitBranch.Yield.cs`). Below 1 cm/s the stress above $\tau_y$ falls linearly to zero. The yield stress itself is a jump, $F_w=F_v(u)+\sum_kJ_k\,\mathrm{sgn}(u-u_k)$, with $J_k=4\tau_y/D_h$ for each piece of a grid interval and $u_k$ the velocity at which its mud sticks: 0 between walls at rest, the clinging velocity of a moving string. Each step, every interval $j$ gets one yield force $R_j=\sum_kJ_k\sigma_k$, $\lvert\sigma_k\rvert\le1$, from its momentum balance with that force at the new level:
+- **Yield stress at rest** (`Network/ConduitBranch.Yield.cs`), with `Config.HydraulicMudAtRest = Sticks` or `SticksAndGels`. Below 1 cm/s the stress above $\tau_y$ falls linearly to zero. The yield stress itself is a jump, $F_w=F_v(u)+\sum_kJ_k\,\mathrm{sgn}(u-u_k)$, with $J_k=4\tau_y/D_h$ for each piece of a grid interval and $u_k$ the velocity at which its mud sticks: 0 between walls at rest, the clinging velocity of a moving string. Each step, every interval $j$ gets one yield force $R_j=\sum_kJ_k\sigma_k$, $\lvert\sigma_k\rvert\le1$, from its momentum balance with that force at the new level:
 
 $$
 \bar\rho\,\frac{u'-\bar u_j}{\Delta t}=\frac{H_j+p_j-p_{j+1}}{\Delta s_j}-\bar F_v-\sum_kJ_k\,\mathrm{sgn}(u'-u_k)
@@ -675,8 +675,19 @@ $$
   - The mud sticks when $u'$ is one of the $u_k$. Both characteristics that start in the interval carry $R_j$, so any pressure profile within the yield gradient stays as it is, to round-off, and nothing creeps. The node solves do not change.
   - A lumped passage (`ConduitFrictionElement`) has a dead band: no flow while $\lvert\Delta p\rvert\le4\tau_yL/D_h$. Its walls are at rest.
   - The mud drags the string with the share $\sigma_k$ of the yield stress that acts, and the yield force heats the mud where it flows.
-  - Without a yield stress nothing changes, bit for bit. `GeneralizedNewtonianWallFriction.HoldsYieldStress = false` gives the earlier law, regularised as a whole, with which a gelled mud creeps.
-  - The yield stress does not depend on the time at rest: there is no gel strength yet.
+  - Without a yield stress nothing changes, bit for bit. The default, `Config.HydraulicMudAtRest = Creeps` (`GeneralizedNewtonianWallFriction.HoldsYieldStress = false`), is the simpler law, regularised as a whole, with which a mud at rest creeps.
+- **Gel strength** (`Network/ConduitBranch.Gel.cs`, `SubModels/Rheology/GelSettings.cs`), with `Config.HydraulicMudAtRest = SticksAndGels`. The gel is a strength $\tau_g$ on top of the yield stress, $J_k=4(\tau_y+\tau_g)/D_h$ in the balance above, and on the string. It acts only where the mud has a yield stress; the rest of the friction does not change. The build-up and break-down are the `GelModel` of the Rheology package, after Bjørkevoll et al. (2003):
+
+$$
+\tau_g(t)=C\ln\!\left(1+\frac{t}{t_b}\right)\ \text{at rest},\qquad
+\tau_g=\tau_{g,0}\left[\varphi\,e^{-t/t_f}+(1-\varphi)\,e^{-t/t_s}\right]\ \text{in flow}
+$$
+
+  - Each grid interval has a fast and a slow part. They move with the mud (first-order upwind) and mix in the nodes by mass. Mud from the pump, the outlet or a lumped passage has no gel.
+  - An interval rests while its shear rate, $8\lvert u\rvert/D_h$ plus the surface speed of the string over the gap, is at most 0.1 1/s. Rotation and axial motion of the string therefore break the gel without pumping. The limit is an assumption: the measurements start at 3 1/s, and with a limit of zero the slow bleed-off after a pump stop would keep the gel from forming.
+  - $C$ and $t_b$ are fitted to the gel table of the fluid, after subtracting the stress of the flowing mud at 3 rpm. With several temperatures, $\tau_g\propto(T/T_{ref})^b$ (Gandelman et al., 2007), held outside the measured range. `Config.HydraulicGelIgnoreTemperature` turns this off ($b=0$, one fit to all the readings).
+  - $\varphi$, $t_f$ and $t_s$ are `HydraulicGelFastFraction`, `HydraulicGelFastBreakTime` and `HydraulicGelSlowBreakTime`. The defaults are rounded from the Laponite fluid in the 2003 paper.
+  - Only the drilling fluid gels, in proportion to its volume in a mixture. The lumped passages keep the yield stress without a gel.
 
 **Faster friction for developers** (`SubModels/WallFriction/WallFrictionMethod.cs`). `WallFrictionMethod.Default` selects the method of the generalised Newtonian law; it is not a setting of the simulation, and the Newtonian law always uses Reed and Pilehvari. Set it to `ConduitFrictionMethod.HydraulicDiameter` and rebuild to get the faster friction used up to Rheology 1.2.0:
 - **Friction:** the Metzner–Reed number $Re'=8\rho v^2/\tau_w$ in a pipe and $12\rho v^2/\tau_w$ in a slot, the Dodge–Metzner factor with the roughness on $D_h$, Guillot's limits $Re_L=3250-1150\,n'$ and $Re_T=4150-1150\,n'$, and $G=G_L+w\max(0,G_T-G_L)$ with $w$ linear in $Re'$ between them. The walls of a moving string are evaluated separately as soon as $w>0$, and $\mu'=\rho\lvert v\rvert D_h/Re'$.
@@ -1001,6 +1012,7 @@ The unit tests in `SimulatorTest/` check the models against analytical solutions
 | `ColumnSeparationTests` | A closed pipe draining through a valve separates and conserves mass; mud free-falls in the string after the pumps stop and refills when they restart |
 | `AnnularCorrectionTests` | The eccentricity and rotation factors and the Taylor number equal the thesis values; the Taylor number uses the viscosity behind $Re'$; the eccentricity factor is within 2 % ($\kappa\le0.7$) and 6 % ($\kappa=0.9$) of the exact laminar Newtonian solution for $e\le0.95$; inputs outside the fitted ranges are reported |
 | `StickingTests` | A yield stress holds a static column up to 4τ_y·L/D and lets it flow above; an uneven pressure profile within the yield gradient stays; a pump stop ends at rest; the well starts to flow above its yield pressure and keeps that pressure after a stop; dead band of a lumped passage; drag of a stuck mud on the string; heat of the yield stress |
+| `GelTests` | The gel holds more the longer the mud rests, and yields above it; flow breaks it and leaves the pressure of the mud without gel; the well needs a higher pressure after a stop; rotation of the string breaks the gel of the annulus and not that inside the string; the gel survives bit crossings and a new string element; drag on the string; the fit to a gel table; the setting, and the errors for a mud that cannot gel |
 | `MovingStringTests` | A string at rest keeps its state and circulates like the static layout; running in displaces the closed volume of the string, with or without a float valve; a tripping cycle returns the pit; drilling appends grid points; a new stand lengthens the top; the check valve stops reverse flow; running in raises the bottom-hole pressure with a yield-stress mud and with a thin mud in circulation; the Robertson–Stiff and Quemada fits of a mud give the circulating pressure and surge of its Herschel–Bulkley fit; mode `OneWay` follows a new element added by the mechanics and leaves the mechanics unchanged |
 | `SolverIntegrationTests` | Mode `Uncoupled` leaves the mechanics unchanged; SPP and BHP equal those of the stand-alone U-tube; the set points drive the pump through its ramp; a Herschel–Bulkley mud needs a higher pump pressure than the Newtonian fluid; unknown coupling modes are rejected |
 | `MudMotorTests` | The leakage law is odd and increasing, and its inverse exact; the calibration reproduces the speed–torque curve at the nominal flow; the motor element at no load, rated load, stall, back-driving, reverse flow and zero flow; the hydraulic power is the mechanical power plus the leakage loss; the torque falls with the rotor speed at the slope the rotor uses; mode `TwoWay` with no flow and off bottom, where the bit turns at $Q/V$; more WOB raises the motor drop and the SPP; a pump start converges with the coupling step, at first order (explicit, slow) |
@@ -1029,6 +1041,8 @@ Methods and correlations named in the text:
 - **Transitional and turbulent friction, Newtonian and non-Newtonian:**
   - D. W. Dodge and A. B. Metzner, "Turbulent flow of non-Newtonian systems", *AIChE Journal* 5(2), 1959;
   - T. D. Reed and A. A. Pilehvari, "A new model for laminar, transitional, and turbulent flow of drilling muds", SPE 25456, 1993: the effective diameter, the transitional factor and the blend.
+  - K. S. Bjørkevoll et al., SPE/IADC 79843, 2003: the build-up of the gel and its fast and slow break-down.
+  - A. Gandelman et al., SPE/IADC 105881, 2007: the influence of the temperature on the gel strength.
 - **Regime limits of the faster method:** D. Guillot, "Rheology of well cement slurries", in E. B. Nelson (ed.), *Well Cementing*, Elsevier, 1990.
 - **Eccentric annuli:**
   - M. Haciislamoglu and J. Langlinais, "Non-Newtonian flow in eccentric annuli", *Journal of Energy Resources Technology* 112(3), 1990;

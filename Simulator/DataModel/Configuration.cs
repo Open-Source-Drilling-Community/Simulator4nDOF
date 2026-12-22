@@ -140,6 +140,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.DataModel
         // Newtonian with HydraulicViscosity; every other law is fitted to DrillingFluidDescription.FlowCurve.
         public HydraulicRheologyModel HydraulicRheologyModel = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity = 0.02;                     // [Pa.s] viscosity of the Newtonian model
+        // What a mud with a yield stress does at rest: Creeps, Sticks or SticksAndGels. One setting, since gelling needs sticking:
+        // the gel adds to the yield stress that holds the mud. SticksAndGels takes the build-up of the gel from the gel strengths of
+        // DrillingFluidDescription.GellingProperties; the break-down in flow is below. The hydraulic model does not start when the
+        // mud has no yield stress or no gel strengths.
+        public HydraulicMudAtRest HydraulicMudAtRest = HydraulicMudAtRest.Creeps;
+        // Break-down of the gel in flow, a fast and a slow exponential; used with SticksAndGels only. They differ between muds and
+        // are not in the fluid description. The defaults are rounded from a Laponite fluid in SPE/IADC 79843, not from a drilling mud.
+        public double HydraulicGelFastFraction = 0.75;               // [-] share of the gel that breaks down fast, 0 to 1
+        public double HydraulicGelFastBreakTime = 10.0;              // [s] time constant of the fast part
+        public double HydraulicGelSlowBreakTime = 100.0;             // [s] time constant of the slow part, not below the fast one
+        // False: with gel strengths at several temperatures, the gel follows the temperature along the well. True: one gel strength
+        // at all temperatures, fitted to all the readings together. No difference with readings at one temperature.
+        public bool HydraulicGelIgnoreTemperature = false;
         // Stage 11: fluids other than DrillingFluidDescription that the well can hold (pills, spacers, a new mud), fluid 1, 2…
         // in this order; HydraulicModel.SetPumpedFluid switches the pump to one of them. Each needs its PVT parameters (its own
         // FluidPVTParameters, or its brine and base oil); its rheology is fitted with HydraulicRheologyModel to its flow curve,

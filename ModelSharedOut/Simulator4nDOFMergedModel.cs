@@ -73516,6 +73516,22 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
         [System.Text.Json.Serialization.JsonPropertyName("HydraulicViscosity")]
         public double HydraulicViscosity { get; set; }
 
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicMudAtRest")]
+        [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicMudAtRest>))]
+        public HydraulicMudAtRest HydraulicMudAtRest { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicGelFastFraction")]
+        public double HydraulicGelFastFraction { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicGelFastBreakTime")]
+        public double HydraulicGelFastBreakTime { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicGelSlowBreakTime")]
+        public double HydraulicGelSlowBreakTime { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("HydraulicGelIgnoreTemperature")]
+        public bool HydraulicGelIgnoreTemperature { get; set; }
+
         [System.Text.Json.Serialization.JsonPropertyName("HydraulicAnnularCorrection")]
         [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<HydraulicAnnularCorrection>))]
         public HydraulicAnnularCorrection HydraulicAnnularCorrection { get; set; }
@@ -73614,6 +73630,21 @@ namespace NORCE.Drilling.Simulator4nDOF.ModelShared
 
         [System.Runtime.Serialization.EnumMember(Value = @"TwoWay")]
         TwoWay = 3,
+
+    }
+
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.6.2.0 (NJsonSchema v11.5.2.0 (Newtonsoft.Json v13.0.0.0))")]
+    public enum HydraulicMudAtRest
+    {
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Creeps")]
+        Creeps = 0,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"Sticks")]
+        Sticks = 1,
+
+        [System.Runtime.Serialization.EnumMember(Value = @"SticksAndGels")]
+        SticksAndGels = 2,
 
     }
 

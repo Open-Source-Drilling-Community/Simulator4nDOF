@@ -122,6 +122,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 HydraulicRheologyModel = simulation.Config.HydraulicRheologyModel,
                 // Non-positive → the 0.02 Pa·s default
                 HydraulicViscosity = simulation.Config.HydraulicViscosity > 0 ? simulation.Config.HydraulicViscosity : 0.02,
+                // Creeps (0) is the enum default. Clients that leave out the break-down of the gel send zeros → the defaults
+                HydraulicMudAtRest = simulation.Config.HydraulicMudAtRest,
+                HydraulicGelFastFraction = simulation.Config.HydraulicGelFastFraction is > 0 and <= 1 ? simulation.Config.HydraulicGelFastFraction : 0.75,
+                HydraulicGelFastBreakTime = simulation.Config.HydraulicGelFastBreakTime > 0 ? simulation.Config.HydraulicGelFastBreakTime : 10.0,
+                HydraulicGelSlowBreakTime = simulation.Config.HydraulicGelSlowBreakTime > 0 ? simulation.Config.HydraulicGelSlowBreakTime : 100.0,
+                HydraulicGelIgnoreTemperature = simulation.Config.HydraulicGelIgnoreTemperature,
                 // None (0) is the enum default; the correction acts in mode OneWay only
                 HydraulicAnnularCorrection = simulation.Config.HydraulicAnnularCorrection,
                 // The first set point: the hydraulic model starts in steady circulation at this rate and back

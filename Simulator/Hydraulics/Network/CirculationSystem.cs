@@ -316,6 +316,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>Share of the yield stress that acts at an MD (<see cref="ConduitBranch.YieldShareAt"/>); null for a lumped element.</summary>
         internal double? YieldShareAt(double measuredDepth) => Branch?.YieldShareAt(Abscissa(measuredDepth));
+
+        /// <summary>Gel strength at an MD, on top of the yield stress [Pa]; 0 for a lumped element and without gelling.</summary>
+        public double GelStrengthAt(double measuredDepth) => Branch?.GelStrengthAt(Abscissa(measuredDepth)) ?? 0.0;
     }
 
     /// <summary>
@@ -794,6 +797,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>Velocity inside the string at an MD, positive downwards [m/s].</summary>
         public double StringVelocityAt(double measuredDepth) => Find(StringPath, measuredDepth).VelocityAt(measuredDepth);
+
+        /// <summary>Gel strength inside the string at an MD, on top of the yield stress [Pa]; 0 without gelling.</summary>
+        public double StringGelStrengthAt(double measuredDepth) => Find(StringPath, measuredDepth).GelStrengthAt(measuredDepth);
+
+        /// <summary>Gel strength in the annulus at an MD, on top of the yield stress [Pa]; 0 without gelling, NaN without an annulus.</summary>
+        public double AnnulusGelStrengthAt(double measuredDepth) => AnnulusPath.Count == 0 ? double.NaN : Find(AnnulusPath, measuredDepth).GelStrengthAt(measuredDepth);
 
         /// <summary>Density inside the string at an MD [kg/m³].</summary>
         public double StringDensityAt(double measuredDepth) => Find(StringPath, measuredDepth).DensityAt(measuredDepth);

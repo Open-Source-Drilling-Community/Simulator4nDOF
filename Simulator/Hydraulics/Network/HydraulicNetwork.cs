@@ -1,3 +1,5 @@
+using GelState = OSDC.DotnetLibraries.Drilling.Rheology.GelState;
+
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 {
     /// <summary>
@@ -20,6 +22,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private readonly CompositionTransport? transport;
         // Stage 12: carries the transient temperature around each step; null with a prescribed temperature
         private readonly ThermalTransport? thermal;
+        // True when the drilling fluid gels at rest (HydraulicSubModels.Gel)
+        private readonly bool gelling;
 
         /// <summary>A network of conduit branches and nodes, without lumped elements.</summary>
         /// <param name="branches">Conduit branches.</param>
@@ -92,6 +96,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     throw new ArgumentException("Every branch of a network must carry the same transient temperature (HydraulicSubModels.HeatTransfer).");
                 thermal = new ThermalTransport(heated.HeatTransfer!, heated.FluidPvt, heated.Fluids, this.branches, this.nodes, this.links);
             }
+            // Gelling, which every branch must have with the same settings
+            gelling = this.branches.Any(branch => branch.CarriesGel);
+            if (gelling && this.branches.Any(branch => !branch.CarriesGel))
+                throw new ArgumentException("Every branch of a network must carry the same gel (HydraulicSubModels.Gel).");
             // Derived quantities of the initial state: link rates, node storage and external rates, time
             if (synchronize)
             {
@@ -244,6 +252,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // ...and Newton on each cluster of nodes joined by links
             foreach (NodeClusterSolver cluster in clusters)
                 cluster.Solve(newTime, timeStep);
+            // The gel of a mud at rest or in flow over the step, before the friction of the new level needs it
+            if (gelling)
+                AdvanceGel(timeStep);
             // 4. Only once every node is solved, since the node solves read the current level, the new level
             //    becomes current: the branches evaluate their properties and sources at the new time...
             foreach (ConduitBranch branch in branches)
@@ -259,6 +270,35 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // 6. Stage 12: Dp/Dt for the next step, the heat of the lumped elements and the mixing of the nodes
             thermal?.EndStep(timeStep);
             Time = newTime;
+        }
+
+        /// <summary>
+        /// Moves and ages the gel of the branches. Mud that enters a branch carries the mean gel of what flows into its node; what
+        /// comes from a link or from outside has none.
+        /// </summary>
+        private void AdvanceGel(double timeStep)
+        {
+            foreach (HydraulicNode node in nodes)
+            {
+                double total = Math.Max(node.ExternalMassRate, 0.0), fast = 0.0, slow = 0.0;
+                foreach (HydraulicLink link in node.Links)
+                    total += Math.Max(ReferenceEquals(link.Node2, node) ? link.MassRate : -link.MassRate, 0.0);
+                foreach (var (branch, end) in node.Ends)
+                {
+                    double inflow = end == FlowPathEnd.Outlet ? branch.OutletMassRate : -branch.InletMassRate;
+                    if (!(inflow > 0.0))
+                        continue;
+                    GelState state = branch.GelStateOf(end == FlowPathEnd.Outlet ? branch.IntervalCount - 1 : 0);
+                    total += inflow;
+                    fast += inflow * state.Fast;
+                    slow += inflow * state.Slow;
+                }
+                GelState mixed = total > 0.0 ? new GelState(fast / total, slow / total) : default;
+                foreach (var (branch, end) in node.Ends)
+                    branch.SetInflowGel(end, mixed);
+            }
+            foreach (ConduitBranch branch in branches)
+                branch.AdvanceGel(timeStep);
         }
 
         /// <summary>

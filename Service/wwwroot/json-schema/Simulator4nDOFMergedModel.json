@@ -88531,6 +88531,24 @@
             "type": "number",
             "format": "double"
           },
+          "HydraulicMudAtRest": {
+            "$ref": "#/components/schemas/HydraulicMudAtRest"
+          },
+          "HydraulicGelFastFraction": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelFastBreakTime": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelSlowBreakTime": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelIgnoreTemperature": {
+            "type": "boolean"
+          },
           "HydraulicAnnularCorrection": {
             "$ref": "#/components/schemas/HydraulicAnnularCorrection"
           }
@@ -88612,6 +88630,14 @@
           "Uncoupled",
           "OneWay",
           "TwoWay"
+        ],
+        "type": "string"
+      },
+      "HydraulicMudAtRest": {
+        "enum": [
+          "Creeps",
+          "Sticks",
+          "SticksAndGels"
         ],
         "type": "string"
       },

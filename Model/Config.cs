@@ -41,6 +41,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Model
         // curves fails when it starts.
         public HydraulicRheologyModel HydraulicRheologyModel { get; set; } = HydraulicRheologyModel.Newtonian;
         public double HydraulicViscosity { get; set; } = 0.02;               // [Pa.s] viscosity of the Newtonian model
+        // What a mud with a yield stress does at rest: Creeps, Sticks or SticksAndGels. Gelling needs sticking, so this is one setting.
+        // SticksAndGels needs gel strengths in the drilling fluid (GellingProperties) and a rheology with a yield stress; a simulation
+        // without them fails when it starts.
+        public HydraulicMudAtRest HydraulicMudAtRest { get; set; } = HydraulicMudAtRest.Creeps;
+        // Break-down of the gel in flow, with SticksAndGels only. Values that are not positive (and a share above 1) give the defaults.
+        public double HydraulicGelFastFraction { get; set; } = 0.75;         // [-] share of the gel that breaks down fast
+        public double HydraulicGelFastBreakTime { get; set; } = 10;          // [s] time constant of the fast part
+        public double HydraulicGelSlowBreakTime { get; set; } = 100;         // [s] time constant of the slow part, not below the fast one
+        // With gel strengths at several temperatures, the gel follows the temperature along the well. True turns that off: one gel
+        // strength at all temperatures. False is the default, also for clients that leave it out.
+        public bool HydraulicGelIgnoreTemperature { get; set; } = false;
         // Eccentricity and rotation factors on the annular friction, from the position and rotation of the string
         // in coupling mode OneWay (ignored in the other modes). Inputs outside the fitted ranges are logged.
         public HydraulicAnnularCorrection HydraulicAnnularCorrection { get; set; } = HydraulicAnnularCorrection.None;

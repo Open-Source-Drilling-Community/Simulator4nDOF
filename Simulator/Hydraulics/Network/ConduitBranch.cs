@@ -9,6 +9,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Rheology;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.SoundSpeed;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Thermal;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+using GelState = OSDC.DotnetLibraries.Drilling.Rheology.GelState;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 {
@@ -348,6 +349,17 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     intervalComposition[j * fluidCount] = 1.0;
             }
 
+            // The gel of the drilling fluid, which the yield force needs before the first refresh
+            gel = subModels.Gel;
+            if (gel != null)
+            {
+                gelState = new GelState[intervalCount];
+                nextGelState = new GelState[intervalCount];
+                gelStrength = new double[intervalCount];
+                gelForceAtStart = new double[intervalCount];
+                gelForceAtEnd = new double[intervalCount];
+            }
+
             // Stage 12: with a transient temperature, the branch carries the arrays of the thermal step
             if (subModels.HeatTransfer != null)
                 AllocateThermal(subModels.HeatTransfer, points);
@@ -600,6 +612,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 velocity[i] = velocities[i];
             }
             yieldReactionCurrent = false;
+            ClearGel();
             // A state set from outside is all liquid; temperature, properties and sources follow from it, and the
             // boundary mass counters restart from zero
             ClearCavities();
@@ -677,6 +690,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             // All liquid, properties at the new state, boundary mass counters restarted
             yieldReactionCurrent = false;
+            ClearGel();
             ClearCavities();
             RefreshProperties();
             CumulativeInletMass = 0.0;
@@ -716,6 +730,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 for (int j = intervalCount - 1; j >= 0; j--)
                     pressure[j] = pressure[j + 1] + SteadyIncrement(pressure[j + 1], j, forward: false, massRate);
             }
+            ClearGel();
             SetSteadyVelocities(massRate, 0);
             CumulativeInletMass = 0.0;
             CumulativeOutletMass = 0.0;
@@ -1717,6 +1732,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             ClearPointYield(i);
             if (fluid >= 0)
             {
+                gellingFluid = fluid == 0;
                 // Rheology valid at the local (p, T), then the friction force per unit volume at the local velocity
                 IRheologyModel localRheology = (fluids == null ? rheology : fluids.Rheology(fluid)).At(pressure[i], temperature[i]);
                 PointFriction(i, state.Density, localRheology, semiImplicit, 1.0, out frictionLeft[i], out frictionRight[i], out frictionDerivativeLeft[i], out frictionDerivativeRight[i]);
@@ -1733,6 +1749,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         continue;
                     double fluidDensity = fluids!.Pvt(k).Density(pressure[i], temperature[i]);
                     double share = composition[k] / fluidDensity;
+                    gellingFluid = k == 0;
                     PointFriction(i, fluidDensity, fluids.Rheology(k).At(pressure[i], temperature[i]), semiImplicit, share, out double l, out double r, out double dl, out double dr);
                     left += share * l;
                     right += share * r;
@@ -1805,6 +1822,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 {
                     yieldAtStart[yieldSlot[i]] = yieldAtEnd[yieldSlot[i - 1]];
                     yieldVelocity[yieldSlot[i]] = yieldVelocity[yieldSlot[i - 1]];
+                    if (gel != null)
+                        gelForceAtStart![yieldSlot[i]] = gelForceAtEnd![yieldSlot[i - 1]];
                 }
             }
             else

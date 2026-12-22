@@ -13,6 +13,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
     /// <param name="Velocity">Mean velocity at which the fluid sticks [m/s].</param>
     public readonly record struct YieldForce(double Magnitude, double Velocity)
     {
+        /// <summary>Yield force per unit yield stress, P/A with the correction of the piece [1/m]: a gel of τ_g adds τ_g times this.</summary>
+        public double PerStress { get; init; }
+
         /// <summary>The part of the friction force that is the yield force, when the fluid slips at a velocity [N/m³].</summary>
         public double At(double velocity) => Magnitude * Math.Sign(velocity - Velocity);
     }
@@ -67,7 +70,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Shear force per unit length on the wetted perimeters, divided by the flow area: a force per unit
             // volume of fluid [N/m³]
             double wall = (stresses.InnerWall * geometry.InnerPerimeter + stresses.OuterWall * geometry.OuterPerimeter) / geometry.Area;
-            yield = new YieldForce(stresses.YieldStress * (geometry.InnerPerimeter + geometry.OuterPerimeter) / geometry.Area, stresses.YieldVelocity);
+            yield = new YieldForce(stresses.YieldStress * (geometry.InnerPerimeter + geometry.OuterPerimeter) / geometry.Area, stresses.YieldVelocity)
+            {
+                PerStress = (geometry.InnerPerimeter + geometry.OuterPerimeter) / geometry.Area
+            };
             // Plus the minor losses spread along the conduit (tool joints), K_d·ρ·u|u|/2, which opposes the flow
             return wall + 0.5 * geometry.DistributedLossCoefficient * density * velocity * Math.Abs(velocity);
         }
@@ -122,7 +128,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
             double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
             wall *= applied.Factor;
-            yield = new YieldForce(applied.Factor * stresses.YieldStress * Math.PI * (inner + segment.OuterDiameter) / area, stresses.YieldVelocity);
+            yield = new YieldForce(applied.Factor * stresses.YieldStress * Math.PI * (inner + segment.OuterDiameter) / area, stresses.YieldVelocity)
+            {
+                PerStress = applied.Factor * Math.PI * (inner + segment.OuterDiameter) / area
+            };
             return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
         }
 
@@ -142,13 +151,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// Share of the yield stress that acts, in [−1, 1], where the fluid may stick (<see cref="ConduitBranch.YieldShareAt"/>);
         /// null for a fluid that slips, whose share is the sign of its velocity relative to the walls.
         /// </param>
+        /// <param name="gelStrength">Gel strength, which acts with the same share where the fluid has a yield stress [Pa].</param>
         public static (double InnerWall, double OuterWall) WallStresses(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction,
-            double velocity, double density, IRheologyModel rheology, double? yieldShare = null)
+            double velocity, double density, IRheologyModel rheology, double? yieldShare = null, double gelStrength = 0.0)
         {
             WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out double diameter, out AnnularCorrection applied);
-            if (yieldShare is double share && stresses.YieldStress > 0.0)
+            if ((yieldShare != null || gelStrength > 0.0) && stresses.YieldStress > 0.0)
             {
-                double change = (share - Math.Sign(velocity - stresses.YieldVelocity)) * stresses.YieldStress;
+                int slipping = Math.Sign(velocity - stresses.YieldVelocity);
+                double share = yieldShare ?? slipping;
+                double change = (share - slipping) * stresses.YieldStress + share * gelStrength;
                 return ((diameter > 0.0 ? stresses.InnerWall + change : 0.0) * applied.Factor, (stresses.OuterWall + change) * applied.Factor);
             }
             return (stresses.InnerWall * applied.Factor, stresses.OuterWall * applied.Factor);

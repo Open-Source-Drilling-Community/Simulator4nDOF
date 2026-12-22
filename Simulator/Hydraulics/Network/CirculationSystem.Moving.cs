@@ -4,6 +4,7 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.BoundaryConditi
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.AnnularCorrections;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.Thermal;
 using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
+using GelState = OSDC.DotnetLibraries.Drilling.Rheology.GelState;
 
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 {
@@ -304,6 +305,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             branch.SetFullState(p, u, u, cav, time);
             branch.MarchSteadyTowardsInlet(first, PumpNode.ExternalMassRate, time);
+            // The old part keeps its gel at its material MDs; the new part has none
+            branch.SetGelStates(j => 0.5 * (material[j] + material[j + 1]) < materialTop
+                ? default
+                : old.GelStateAt(stringPath[0].TopDepth + 0.5 * (branch.Abscissa[j] + branch.Abscissa[j + 1]) - oldTopDepth));
             if (old.HasTransientTemperature)
             {
                 // Stage 12: the old part keeps its temperature at its material MDs; the new part holds mud from the pits
@@ -794,8 +799,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double temperature = Network.HasTransientTemperature ? AnnulusTemperatureAt(measuredDepth) : TemperatureAt(measuredDepth, Network.Time);
             double velocity = AnnulusVelocityAt(measuredDepth);
             double density = AnnulusDensityAt(measuredDepth);
+            PathSegment item = Find(AnnulusPath, measuredDepth);
             (double inner, _) = ConduitFriction.WallStresses(segment, definition.SubModels.AnnulusFriction, definition.SubModels.AnnularCorrection,
-                velocity, density, definition.SubModels.Rheology.At(pressure, temperature), Find(AnnulusPath, measuredDepth).YieldShareAt(measuredDepth));
+                velocity, density, definition.SubModels.Rheology.At(pressure, temperature), item.YieldShareAt(measuredDepth), item.GelStrengthAt(measuredDepth));
             double joints = 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity) * segment.FlowArea / (Math.PI * segment.InnerDiameter);
             // τ_i and the joints drag the fluid towards −s, downwards; the fluid drags the string the other way. Upwards
             // along −s is downwards along the MD, so the stress on the string, positive downwards, is −(τ_i + joints)
@@ -1137,6 +1143,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 if (wellboreLayout != null)
                     openHole.ImportLayout(Slice(wellboreLayout, newBitPoint, last, newBitPoint, reverse: false));
             }
+            // The mud keeps its gel in its interval of the wellbore grid; a lumped or new open hole has none
+            GelState GelOf(int j) => j < oldBitPoint ? oldAnnulus.GelStateOf(oldBitPoint - 1 - j)
+                : oldOpenHole != null && j - oldBitPoint < oldOpenHole.IntervalCount ? oldOpenHole.GelStateOf(j - oldBitPoint) : default;
+            annulus.SetGelStates(a => GelOf(newBitPoint - 1 - a));
+            openHole?.SetGelStates(o => GelOf(newBitPoint + o));
             if (wellboreLayout != null)
                 CarryDrift(drift, annulus, openHole);
             if (wellboreTemperature != null)

@@ -540,6 +540,24 @@
             "type": "number",
             "format": "double"
           },
+          "HydraulicMudAtRest": {
+            "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicMudAtRest"
+          },
+          "HydraulicGelFastFraction": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelFastBreakTime": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelSlowBreakTime": {
+            "type": "number",
+            "format": "double"
+          },
+          "HydraulicGelIgnoreTemperature": {
+            "type": "boolean"
+          },
           "HydraulicAnnularCorrection": {
             "$ref": "#/components/schemas/NORCE.Drilling.Simulator4nDOF.Model.HydraulicAnnularCorrection"
           }
@@ -623,6 +641,14 @@
           "Uncoupled",
           "OneWay",
           "TwoWay"
+        ],
+        "type": "string"
+      },
+      "NORCE.Drilling.Simulator4nDOF.Model.HydraulicMudAtRest": {
+        "enum": [
+          "Creeps",
+          "Sticks",
+          "SticksAndGels"
         ],
         "type": "string"
       },

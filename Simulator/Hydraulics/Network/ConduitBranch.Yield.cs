@@ -71,7 +71,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 return false;
             for (int k = yieldSlot[interval]; k < yieldSlot[interval + 1]; k++)
             {
-                if (0.5 * (yieldAtStart[k] + yieldAtEnd[k]) > 0.0 && Math.Abs(yieldShare[k]) < 1.0)
+                if (YieldForceOf(interval, k) > 0.0 && Math.Abs(yieldShare[k]) < 1.0)
                     return true;
             }
             return false;
@@ -95,6 +95,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Array.Resize(ref yieldAtEnd, length);
                 Array.Resize(ref yieldVelocity, length);
                 Array.Resize(ref yieldShare, length);
+                if (gel != null)
+                {
+                    Array.Resize(ref gelForceAtStart, length);
+                    Array.Resize(ref gelForceAtEnd, length);
+                }
             }
             return changed;
         }
@@ -106,6 +111,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 Array.Clear(yieldAtEnd, yieldSlot[i - 1], yieldSlot[i] - yieldSlot[i - 1]);
             if (i < intervalCount)
                 Array.Clear(yieldAtStart, yieldSlot[i], yieldSlot[i + 1] - yieldSlot[i]);
+            if (gel == null)
+                return;
+            if (i > 0)
+                Array.Clear(gelForceAtEnd!, yieldSlot[i - 1], yieldSlot[i] - yieldSlot[i - 1]);
+            if (i < intervalCount)
+                Array.Clear(gelForceAtStart!, yieldSlot[i], yieldSlot[i + 1] - yieldSlot[i]);
         }
 
         /// <summary>Divides the yield forces that a mixture summed at grid point i by the volume of its fluids.</summary>
@@ -117,6 +128,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 yieldAtEnd[k] /= volume;
             for (int k = yieldSlot[i]; i < intervalCount && k < yieldSlot[i + 1]; k++)
                 yieldAtStart[k] /= volume;
+            if (gel == null)
+                return;
+            for (int k = i > 0 ? yieldSlot[i - 1] : 0; i > 0 && k < yieldSlot[i]; k++)
+                gelForceAtEnd![k] /= volume;
+            for (int k = yieldSlot[i]; i < intervalCount && k < yieldSlot[i + 1]; k++)
+                gelForceAtStart![k] /= volume;
         }
 
         /// <summary>
@@ -136,6 +153,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             hasYield = true;
             int slot = yieldSlot[interval] + piece;
             (i == interval ? yieldAtStart : yieldAtEnd)[slot] += weight * jump.Magnitude;
+            if (gel != null && gellingFluid)
+                (i == interval ? gelForceAtStart! : gelForceAtEnd!)[slot] += weight * jump.PerStress;
             yieldVelocity[slot] = jump.Velocity * velocityScale;
         }
 
@@ -153,7 +172,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     drive += 0.5 * (frameForce[j] + frameForce[j + 1]);
                 // The velocity it would give without the yield force
                 double free = 0.5 * (velocityRight[j] + velocityLeft[j + 1]) + mobility * drive;
-                yieldReaction[j] = SolveYield(yieldSlot[j], yieldSlot[j + 1], free, mobility);
+                yieldReaction[j] = SolveYield(j, free, mobility);
             }
             yieldReactionCurrent = true;
         }
@@ -162,8 +181,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// Solves u′ + m·Σ_k J_k·sgn(u′ − u_k) = u_free over the slots of an interval, sets their shares and returns
         /// Σ_k J_k·σ_k [N/m³].
         /// </summary>
-        private double SolveYield(int first, int end, double free, double mobility)
+        private double SolveYield(int interval, double free, double mobility)
         {
+            int first = yieldSlot[interval], end = yieldSlot[interval + 1];
             // Is u′ = u_k for one of the jumps? Then the others act with their full force, and those at u_k together with the
             // share that is missing. Otherwise each jump lies wholly on one side of the solution
             for (int k = first; k < end; k++)
@@ -172,7 +192,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 double here = 0.0, others = 0.0;
                 for (int i = first; i < end; i++)
                 {
-                    double force = 0.5 * (yieldAtStart[i] + yieldAtEnd[i]);
+                    double force = YieldForceOf(interval, i);
                     if (yieldVelocity[i] == at)
                         here += force;
                     else
@@ -190,7 +210,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             double sum = 0.0;
             for (int k = first; k < end; k++)
-                sum += 0.5 * (yieldAtStart[k] + yieldAtEnd[k]) * yieldShare[k];
+                sum += YieldForceOf(interval, k) * yieldShare[k];
             return sum;
         }
 
@@ -207,7 +227,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double mean = 0.5 * (velocityRight[interval] + velocityLeft[interval + 1]);
             double sum = 0.0;
             for (int k = yieldSlot[interval]; k < yieldSlot[interval + 1]; k++)
-                sum += 0.5 * (yieldAtStart[k] + yieldAtEnd[k]) * Math.Sign(mean - yieldVelocity[k]);
+                sum += YieldForceOf(interval, k) * Math.Sign(mean - yieldVelocity[k]);
             return sum;
         }
     }

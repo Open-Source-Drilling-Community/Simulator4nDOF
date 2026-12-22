@@ -36,7 +36,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 // interpolated between the fits at the local (p, T)
                 _ => (
                     (IRheologyProvider)RheologyProviderFromFits.FromFlowCurve(configuration.DrillingFluidDescription?.FlowCurve, configuration.HydraulicRheologyModel),
-                    (IWallFrictionModel)new GeneralizedNewtonianWallFriction())
+                    (IWallFrictionModel)new GeneralizedNewtonianWallFriction { HoldsYieldStress = configuration.HydraulicMudAtRest != HydraulicMudAtRest.Creeps })
             };
             // Stage 11: the other fluids, each with its own PVT law and its own rheology of the same kind as the drilling fluid's
             var additionalFluids = new List<HydraulicFluid>();
@@ -61,6 +61,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 // Sound speed of the liquid from the same law, c = (∂ρ/∂p)_T^−½, with rigid walls
                 SoundSpeed = new PvtSoundSpeed(),
                 Rheology = rheology,
+                // The gel of the drilling fluid, when it gels at rest
+                Gel = GelFor(configuration, rheology),
                 // The Newtonian law handles both cross-sections, so it serves the pipes and the annuli
                 PipeFriction = friction,
                 AnnulusFriction = friction,
@@ -79,6 +81,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
                 HeatTransfer = HeatTransferFor(configuration)
                 // VapourPressure keeps its default, HydraulicConventions.DefaultVapourPressure (2.3 kPa)
             };
+        }
+
+        /// <summary>
+        /// The gel strength of the drilling fluid with <see cref="HydraulicMudAtRest.SticksAndGels"/>, otherwise null: the build-up
+        /// from its gel strengths, the break-down from the configuration.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The rheology has no yield stress to stick with, or the fluid has no gel strengths.</exception>
+        private static GelSettings? GelFor(Configuration configuration, IRheologyProvider rheology)
+        {
+            if (!Enum.IsDefined(configuration.HydraulicMudAtRest))
+                throw new NotSupportedException($"Unknown behaviour of the mud at rest {configuration.HydraulicMudAtRest}.");
+            if (configuration.HydraulicMudAtRest != HydraulicMudAtRest.SticksAndGels)
+                return null;
+            if (rheology is not RheologyProviderFromFits fits || fits.Fits.All(fit => !(fit.Rheology.YieldStress > 0.0)))
+                throw new InvalidOperationException($"The gel adds to the yield stress that holds the mud at rest, and the {configuration.HydraulicRheologyModel} rheology has none for this mud. Use a Bingham, Herschel–Bulkley or Robertson–Stiff fit, or {nameof(HydraulicMudAtRest)}.{nameof(HydraulicMudAtRest.Sticks)}.");
+            return GelSettings.FromDescription(configuration.DrillingFluidDescription?.GellingProperties?.GelPropertiesTable, rheology, configuration.FluidTemperature,
+                configuration.HydraulicGelFastFraction, configuration.HydraulicGelFastBreakTime, configuration.HydraulicGelSlowBreakTime, configuration.HydraulicGelIgnoreTemperature);
         }
 
         /// <summary>

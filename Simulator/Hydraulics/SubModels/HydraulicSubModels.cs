@@ -52,6 +52,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels
         public IAnnularFlowCorrection AnnularCorrection { get; init; } = NoAnnularCorrection.Instance;
 
         /// <summary>
+        /// Gel strength of the drilling fluid, which adds to its yield stress. Null (the default): the mud does not gel. It acts
+        /// only where the friction laws hold a yield stress (<see cref="GeneralizedNewtonianWallFriction.HoldsYieldStress"/>).
+        /// </summary>
+        public GelSettings? Gel { get; init; }
+
+        /// <summary>
         /// Vapour pressure of the liquid [Pa], the floor of the pressure: below it the liquid column separates
         /// and a vapour cavity forms (discrete vapour cavity model, see <c>ConduitBranch</c>).
         /// Defaults to <see cref="HydraulicConventions.DefaultVapourPressure"/>, water at 20 °C.
