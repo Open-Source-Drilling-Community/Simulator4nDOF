@@ -15,6 +15,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
     /// Contract of the law: R is odd in ṁ, increasing, continuous, and dR/dṁ &gt; 0 at ṁ = 0, so that the
     /// inverse is defined and smooth around Δp = 0. Laws that are quadratic in ṁ are regularised near zero
     /// flow for that reason. Gravity is not part of R: the network adds the hydrostatic head of the element.
+    /// <para>
+    /// A passage with a yield stress adds a jump of ±<see cref="YieldPressureLoss"/> to R at ṁ = 0, which
+    /// <see cref="PressureLoss"/> includes for ṁ ≠ 0; its derivative leaves the jump out. The inverse then has a dead band:
+    /// ṁ = 0 while |Δp| is at most that loss.
+    /// </para>
     /// </remarks>
     public abstract class ResistanceElement : ILumpedHydraulicElement
     {
@@ -26,6 +31,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         /// <param name="massRate">ṁ from node 1 to node 2 [kg/s].</param>
         /// <param name="context">Density and temperature of the fluid in the element; the pressures only select the rheology.</param>
         public abstract ResistanceLoss PressureLoss(double massRate, in LumpedElementContext context);
+
+        /// <summary>
+        /// Pressure difference that the element holds without flow [Pa]: L·4τ_y/D_h of a passage with a yield stress; 0 otherwise.
+        /// </summary>
+        /// <param name="context">Fluid in the element.</param>
+        public virtual double YieldPressureLoss(in LumpedElementContext context) => 0.0;
+
+        // dṁ/dΔp in the dead band of a yield stress, relative to that just outside it. The exact value is 0, which would make
+        // the Jacobian of a cluster singular where nothing else holds a node pressure
+        private const double DeadBandConductance = 1e-9;
 
         // A pure resistance has neither inertance nor storage. Derived classes that hold fluid (tools, short
         // passages, series of them) override StorageVolume, which the network gives to the nodes at their ends.
@@ -62,17 +77,24 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
             // No pressure difference, no flow; the derivative there is the inverse laminar resistance 1/R'(0)
             if (pressureDifference == 0.0)
             {
-                derivative = 1.0 / atZero.Derivative;
+                derivative = (YieldPressureLoss(context) > 0.0 ? DeadBandConductance : 1.0) / atZero.Derivative;
                 return 0.0;
             }
 
             // Solve for the magnitude |Δp| and give the result the sign of Δp at the end
             double target = Math.Abs(pressureDifference);
+            // Within the yield pressure loss the fluid sticks
+            double held = YieldPressureLoss(context);
+            if (target <= held)
+            {
+                derivative = DeadBandConductance / atZero.Derivative;
+                return 0.0;
+            }
             double sign = Math.Sign(pressureDifference);
             // R is odd, so solve R(m) = |Δp| for m ≥ 0. The laminar estimate |Δp|/R'(0) brackets the root from
             // above for laws that grow faster than linearly; otherwise the bracket is widened.
             double lower = 0.0;
-            double upper = target / atZero.Derivative;
+            double upper = (target - held) / atZero.Derivative;
             ResistanceLoss loss = PressureLoss(upper, context);
             // Widening: while R(upper) < |Δp| the root lies above "upper", which becomes the lower bound, and the
             // upper bound doubles

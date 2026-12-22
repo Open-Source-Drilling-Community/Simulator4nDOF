@@ -795,7 +795,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             double velocity = AnnulusVelocityAt(measuredDepth);
             double density = AnnulusDensityAt(measuredDepth);
             (double inner, _) = ConduitFriction.WallStresses(segment, definition.SubModels.AnnulusFriction, definition.SubModels.AnnularCorrection,
-                velocity, density, definition.SubModels.Rheology.At(pressure, temperature));
+                velocity, density, definition.SubModels.Rheology.At(pressure, temperature), Find(AnnulusPath, measuredDepth).YieldShareAt(measuredDepth));
             double joints = 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity) * segment.FlowArea / (Math.PI * segment.InnerDiameter);
             // τ_i and the joints drag the fluid towards −s, downwards; the fluid drags the string the other way. Upwards
             // along −s is downwards along the MD, so the stress on the string, positive downwards, is −(τ_i + joints)

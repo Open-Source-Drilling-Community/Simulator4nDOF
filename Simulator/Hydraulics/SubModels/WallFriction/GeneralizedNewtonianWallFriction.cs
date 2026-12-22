@@ -38,12 +38,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     ///   velocity give the stress at the velocity relative to them.</item>
     ///   <item><b>Fits at several (p, T) (D8):</b> for a <see cref="FitInterpolatedRheology"/> the stress is computed with each
     ///   neighbouring fit at the same velocity, and interpolated.</item>
-    ///   <item><b>Yield stress (D7):</b> the law's stress tends to τ_y as the relative velocity tends to zero, a jump the
-    ///   Newton iterations of the core cannot converge across. Until the core holds a static column itself (sticking up to
-    ///   the yield gradient 4τ_y/D_h), the stress is regularised below <see cref="RegularizationVelocity"/>: it rises
-    ///   linearly from zero at rest to its value at that velocity. A column loaded below its yield gradient then creeps
-    ///   at less than <see cref="RegularizationVelocity"/> (1 cm/s by default) instead of standing still. Laws linear at low shear rates, such as
-    ///   the Newtonian one, are unchanged.</item>
+    ///   <item><b>Yield stress (D7):</b> the law's stress tends to ±τ_y as the velocity relative to V_c tends to zero. The law
+    ///   reports that jump (<see cref="WallShearStresses.YieldStress"/>, <see cref="WallShearStresses.YieldVelocity"/>), and the
+    ///   conduits and lumped passages hold the fluid there up to the yield gradient 4τ_y/D_h. Only the rest of the stress is
+    ///   regularised below <see cref="RegularizationVelocity"/>: it rises linearly from zero to its value at that velocity.
+    ///   With <see cref="HoldsYieldStress"/> false the whole stress is regularised and no jump is reported: a column loaded
+    ///   below its yield gradient then creeps at less than that velocity (1 cm/s by default) instead of standing still. The
+    ///   stress at the velocity relative to one moving wall, outside laminar flow, is always regularised as a whole.</item>
     /// </list>
     /// A <see cref="NewtonianRheology"/> is accepted as the Newtonian law; other rheologies must be a <see cref="LawRheology"/>
     /// or a <see cref="FitInterpolatedRheology"/>.
@@ -81,6 +82,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         }
 
         private readonly double regularizationVelocity = DefaultRegularizationVelocity;
+
+        /// <summary>
+        /// True (default) when the jump of a yield stress at rest is kept and reported, so that the conduits hold the fluid;
+        /// false to regularise the whole stress, as before the conduits could do that.
+        /// </summary>
+        public bool HoldsYieldStress { get; init; } = true;
 
         /// <summary>
         /// Method of the friction: <see cref="ConduitFrictionMethod.ReedPilehvari"/>,
@@ -181,7 +188,18 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
             {
                 (stress, regime, reynolds, index, weight) = Unpack(Flow(Law(context.Rheology), input));
             }
-            stress *= scale;
+            // The jump of the yield stress stays outside the regularisation; the solver holds the fluid across it
+            double yieldStress = HoldsYieldStress ? Math.Max(context.Rheology.YieldStress, 0.0) : 0.0;
+            if (yieldStress > 0.0 && scale < 1.0)
+            {
+                yieldStress = Math.Min(yieldStress, Math.Abs(stress));
+                double relative = context.BulkVelocity - clingingVelocity;
+                stress = scale * (stress - Math.Sign(stress) * yieldStress) + Math.Sign(relative) * yieldStress;
+            }
+            else
+            {
+                stress *= scale;
+            }
             double threshold = method == ConduitFrictionMethod.ReedPilehvari ? MovingWallWeightThreshold : 0.0;
             double wallWeight = weight > threshold ? (weight - threshold) / (1.0 - threshold) : 0.0;
 
@@ -198,6 +216,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
                 ReynoldsNumber = reynolds,
                 FlowBehaviourIndex = index,
                 TurbulenceWeight = weight,
+                YieldStress = yieldStress,
+                YieldVelocity = clingingVelocity,
                 // μ′ = τ_w/(8·|v|/D_eff) = ρ·|v|·D_eff/Re′ at the velocity relative to V_c (D_h in place of D_eff with the
                 // hydraulic-diameter method)
                 ApparentViscosity = reynolds > 0.0

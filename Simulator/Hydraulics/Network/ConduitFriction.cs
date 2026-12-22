@@ -6,6 +6,18 @@ using NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFriction;
 namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 {
     /// <summary>
+    /// The jump of a friction force where a fluid with a yield stress sticks: the force goes from −<see cref="Magnitude"/>
+    /// to +<see cref="Magnitude"/> as the mean velocity passes <see cref="Velocity"/>.
+    /// </summary>
+    /// <param name="Magnitude">Yield force per unit volume, τ_y·P/A = 4τ_y/D_h without a correction, ≥ 0 [N/m³].</param>
+    /// <param name="Velocity">Mean velocity at which the fluid sticks [m/s].</param>
+    public readonly record struct YieldForce(double Magnitude, double Velocity)
+    {
+        /// <summary>The part of the friction force that is the yield force, when the fluid slips at a velocity [N/m³].</summary>
+        public double At(double velocity) => Magnitude * Math.Sign(velocity - Velocity);
+    }
+
+    /// <summary>
     /// Friction force per unit volume of a conduit cross-section, shared by the transient branch, the
     /// steady-state march and the lumped elements that use geometric friction, so that all three see the same
     /// law.
@@ -22,7 +34,20 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="velocity">Mean fluid velocity, positive towards +s [m/s].</param>
         /// <param name="density">Fluid density [kg/m³].</param>
         /// <param name="rheology">Rheology at the local pressure and temperature.</param>
-        public static double Force(IWallFrictionModel friction, ConduitGeometry geometry, double velocity, double density, IRheologyModel rheology)
+        public static double Force(IWallFrictionModel friction, ConduitGeometry geometry, double velocity, double density, IRheologyModel rheology) =>
+            Force(friction, geometry, velocity, density, rheology, out _);
+
+        /// <summary>
+        /// F_w as <see cref="Force(IWallFrictionModel, ConduitGeometry, double, double, IRheologyModel)"/>, and the jump that a
+        /// yield stress gives it at rest.
+        /// </summary>
+        /// <param name="friction">Wall-friction law of the cross-section.</param>
+        /// <param name="geometry">Cross-section.</param>
+        /// <param name="velocity">Mean fluid velocity, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        /// <param name="yield">The jump of F_w; its magnitude is 0 without a yield stress.</param>
+        public static double Force(IWallFrictionModel friction, ConduitGeometry geometry, double velocity, double density, IRheologyModel rheology, out YieldForce yield)
         {
             // Wall shear stresses τ_i (string outer surface of an annulus, zero in a pipe) and τ_o (pipe wall,
             // casing or hole), positive when they drag the fluid towards −s. Both walls are at rest: the string
@@ -42,6 +67,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Shear force per unit length on the wetted perimeters, divided by the flow area: a force per unit
             // volume of fluid [N/m³]
             double wall = (stresses.InnerWall * geometry.InnerPerimeter + stresses.OuterWall * geometry.OuterPerimeter) / geometry.Area;
+            yield = new YieldForce(stresses.YieldStress * (geometry.InnerPerimeter + geometry.OuterPerimeter) / geometry.Area, stresses.YieldVelocity);
             // Plus the minor losses spread along the conduit (tool joints), K_d·ρ·u|u|/2, which opposes the flow
             return wall + 0.5 * geometry.DistributedLossCoefficient * density * velocity * Math.Abs(velocity);
         }
@@ -73,13 +99,30 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="rheology">Rheology at the local pressure and temperature.</param>
         /// <param name="applied">The correction applied, <see cref="AnnularCorrection.Neutral"/> where none was.</param>
         public static double Force(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction, double velocity, double density,
-            IRheologyModel rheology, out AnnularCorrection applied)
+            IRheologyModel rheology, out AnnularCorrection applied) =>
+            Force(segment, friction, correction, velocity, density, rheology, out applied, out _);
+
+        /// <summary>
+        /// F_w as the overload without <paramref name="yield"/>, and the jump that a yield stress gives it, with the same
+        /// correction as the rest of the wall stress.
+        /// </summary>
+        /// <param name="segment">Cross-section, loss coefficient, and velocity, eccentricity and rotation of the string in the piece.</param>
+        /// <param name="friction">Wall-friction law of that cross-section.</param>
+        /// <param name="correction">Correction of the annular friction.</param>
+        /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        /// <param name="applied">The correction applied, <see cref="AnnularCorrection.Neutral"/> where none was.</param>
+        /// <param name="yield">The jump of F_w; its magnitude is 0 without a yield stress.</param>
+        public static double Force(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction, double velocity, double density,
+            IRheologyModel rheology, out AnnularCorrection applied, out YieldForce yield)
         {
             WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out double inner, out applied);
             // Shear force on the two wetted perimeters per unit flow area, plus the distributed minor losses
             double area = 0.25 * Math.PI * (segment.OuterDiameter * segment.OuterDiameter - inner * inner);
             double wall = (stresses.InnerWall * Math.PI * inner + stresses.OuterWall * Math.PI * segment.OuterDiameter) / area;
             wall *= applied.Factor;
+            yield = new YieldForce(applied.Factor * stresses.YieldStress * Math.PI * (inner + segment.OuterDiameter) / area, stresses.YieldVelocity);
             return wall + 0.5 * segment.LossCoefficient * density * velocity * Math.Abs(velocity);
         }
 
@@ -95,10 +138,19 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// <param name="velocity">Mean fluid velocity in the piece, positive towards +s [m/s].</param>
         /// <param name="density">Fluid density [kg/m³].</param>
         /// <param name="rheology">Rheology at the local pressure and temperature.</param>
+        /// <param name="yieldShare">
+        /// Share of the yield stress that acts, in [−1, 1], where the fluid may stick (<see cref="ConduitBranch.YieldShareAt"/>);
+        /// null for a fluid that slips, whose share is the sign of its velocity relative to the walls.
+        /// </param>
         public static (double InnerWall, double OuterWall) WallStresses(in FrictionSegment segment, IWallFrictionModel friction, IAnnularFlowCorrection correction,
-            double velocity, double density, IRheologyModel rheology)
+            double velocity, double density, IRheologyModel rheology, double? yieldShare = null)
         {
-            WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out _, out AnnularCorrection applied);
+            WallShearStresses stresses = Stresses(segment, friction, correction, velocity, density, rheology, out double diameter, out AnnularCorrection applied);
+            if (yieldShare is double share && stresses.YieldStress > 0.0)
+            {
+                double change = (share - Math.Sign(velocity - stresses.YieldVelocity)) * stresses.YieldStress;
+                return ((diameter > 0.0 ? stresses.InnerWall + change : 0.0) * applied.Factor, (stresses.OuterWall + change) * applied.Factor);
+            }
             return (stresses.InnerWall * applied.Factor, stresses.OuterWall * applied.Factor);
         }
 

@@ -134,14 +134,12 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
             });
         }
 
-        [Test, Ignore("Holding a static column belongs to the solver core (decision D7 of the rheology migration plan) and is not implemented yet: the friction model is regularised below 1 cm/s meanwhile, see FrictionForceIsRegularisedNearRestAndTendsToTheYieldGradientWithout.")]
-        public void YieldStressHoldsAStaticColumnUpTo4TauYLOverD() { }
-
         [Test]
         public void FrictionForceIsRegularisedNearRestAndTendsToTheYieldGradientWithout()
         {
             var rheology = new HerschelBulkleyRheology(6.0, 0.3, 0.6);
-            var regularised = new GeneralizedNewtonianWallFriction();
+            var regularised = new GeneralizedNewtonianWallFriction { HoldsYieldStress = false };
+            var holding = new GeneralizedNewtonianWallFriction();
             var exact = new GeneralizedNewtonianWallFriction { RegularizationVelocity = 0.0 };
             double uReg = GeneralizedNewtonianWallFriction.DefaultRegularizationVelocity;
             Assert.Multiple(() =>
@@ -161,6 +159,13 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
                     Assert.That(Force(regularised.Evaluate(Context(rheology, geometry, 3.0 * uReg)), geometry),
                         Is.EqualTo(Force(exact.Evaluate(Context(rheology, geometry, 3.0 * uReg)), geometry)), $"{geometry}");
                     Assert.That(Force(regularised.Evaluate(Context(rheology, geometry, 0.0)), geometry), Is.EqualTo(0.0));
+                    Assert.That(regularised.Evaluate(Context(rheology, geometry, 0.0)).YieldStress, Is.EqualTo(0.0));
+                    // by default only the part above the yield stress is regularised, and the jump is reported for the solver
+                    Assert.That(Force(holding.Evaluate(Context(rheology, geometry, 0.25 * uReg)), geometry),
+                        Is.EqualTo(yieldGradient + 0.25 * (atReg - yieldGradient)).Within(1e-9).Percent, $"{geometry}");
+                    Assert.That(Force(holding.Evaluate(Context(rheology, geometry, -1e-9)), geometry), Is.EqualTo(-yieldGradient).Within(1e-3).Percent, $"{geometry}");
+                    Assert.That(Force(holding.Evaluate(Context(rheology, geometry, 0.0)), geometry), Is.EqualTo(0.0));
+                    Assert.That(holding.Evaluate(Context(rheology, geometry, 0.0)).YieldStress, Is.EqualTo(6.0));
                 }
                 Assert.Throws<ArgumentOutOfRangeException>(() => _ = new GeneralizedNewtonianWallFriction { RegularizationVelocity = -1e-3 });
             });

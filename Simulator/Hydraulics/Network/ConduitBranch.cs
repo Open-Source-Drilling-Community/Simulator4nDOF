@@ -274,6 +274,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             soundSpeed = new double[points];
             frictionLeft = new double[points];
             frictionRight = new double[points];
+            yieldSlot = new int[points];
+            yieldAtStart = new double[intervalCount];
+            yieldAtEnd = new double[intervalCount];
+            yieldVelocity = new double[intervalCount];
+            yieldShare = new double[intervalCount];
+            yieldReaction = new double[intervalCount];
             frictionDerivativeLeft = new double[points];
             frictionDerivativeRight = new double[points];
             thermalSource = new double[points];
@@ -593,6 +599,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 pressure[i] = pressures[i];
                 velocity[i] = velocities[i];
             }
+            yieldReactionCurrent = false;
             // A state set from outside is all liquid; temperature, properties and sources follow from it, and the
             // boundary mass counters restart from zero
             ClearCavities();
@@ -623,6 +630,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Ends never hold a cavity
                 cavity[i] = i > 0 && i < intervalCount ? Math.Max(cavities[i], 0.0) : 0.0;
             }
+            yieldReactionCurrent = false;
             RefreshTemperature(time);
             RefreshProperties();
             CumulativeInletMass = 0.0;
@@ -668,6 +676,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     pressure[j] = pressure[j + 1] + HydrostaticIncrement(pressure[j + 1], j, forward: false);
             }
             // All liquid, properties at the new state, boundary mass counters restarted
+            yieldReactionCurrent = false;
             ClearCavities();
             RefreshProperties();
             CumulativeInletMass = 0.0;
@@ -743,6 +752,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 }
                 cavity[i] = 0.0;
             }
+            yieldReactionCurrent = false;
             RefreshProperties();
         }
 
@@ -773,6 +783,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 velocityLeft[index] = massRate / (rho * intervalArea[index - 1]);
                 velocity[index] = 0.5 * (velocityLeft[index] + velocityRight[index]);
             }
+            yieldReactionCurrent = false;
             RefreshProperties();
         }
 
@@ -936,6 +947,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         {
             bool semiImplicit = FrictionTreatment == FrictionTreatment.SemiImplicit;
             bool moving = frameForce != null;
+            // The yield force of every interval, which holds its fluid where it can
+            if (hasYield)
+                ComputeYieldReactions(timeStep);
 
             // C⁺ family (speed u + c, travels towards +s): the characteristic reaching point p at the new level
             // left the interval [p−1, p] at the current level. Point 0 has no C⁺ from inside; the inlet node
@@ -965,6 +979,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 // Inertial force of the pipe frame, −ρ·(a + w·∂v/∂s), in a branch that follows the pipe
                 if (moving)
                     sources += CharacteristicFoot.Interpolate(frameForce![p], frameForce[n], theta);
+                if (hasYield)
+                    sources -= yieldReaction[n];
                 if (semiImplicit)
                 {
                     // Friction linearised at the grid point: F_w(u) ≈ F_w(u⁰) + F_w'·(u − u⁰). The part with the
@@ -1011,6 +1027,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 double sources = hydrostaticGradient[p] - cFoot * thermalFoot;
                 if (moving)
                     sources += CharacteristicFoot.Interpolate(frameForce![p], frameForce[n], theta);
+                if (hasYield)
+                    sources -= yieldReaction[p];
                 if (semiImplicit)
                 {
                     // Same linearisation of the friction as for C⁺, around the velocity on the right of p
@@ -1569,6 +1587,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private void ApplyComposition()
         {
             bool semiImplicit = FrictionTreatment == FrictionTreatment.SemiImplicit;
+            // The pieces of the intervals changed since the last refresh: every point needs one afterwards
+            bool relaid = LayoutYieldSlots();
             for (int i = 0; i <= intervalCount; i++)
             {
                 Span<double> next = nextPointComposition.AsSpan(i * fluidCount, fluidCount);
@@ -1591,6 +1611,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 intervalFluid![j] = FluidSet.PureFluid(current);
                 RefreshHydrostaticGradient(j);
             }
+            if (relaid)
+                RefreshProperties();
         }
 
         // ------------------------------------------------------------------------------------------------
@@ -1667,6 +1689,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private void RefreshProperties()
         {
             bool semiImplicit = FrictionTreatment == FrictionTreatment.SemiImplicit;
+            // The shares of the last step belong to the pieces it had
+            if (LayoutYieldSlots())
+                yieldReactionCurrent = false;
+            hasYield = false;
             for (int i = 0; i <= intervalCount; i++)
                 RefreshPoint(i, semiImplicit);
             if (frameForce != null)
@@ -1688,11 +1714,12 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // Sound speed from the PVT state, c = (∂ρ/∂p)^−½ for rigid walls
             soundSpeed[i] = soundSpeedModel.SoundSpeed(new SoundSpeedContext { Density = state.Density, DensityPressureDerivative = state.DensityPressureDerivative });
             int fluid = pointFluid == null ? 0 : pointFluid[i];
+            ClearPointYield(i);
             if (fluid >= 0)
             {
                 // Rheology valid at the local (p, T), then the friction force per unit volume at the local velocity
                 IRheologyModel localRheology = (fluids == null ? rheology : fluids.Rheology(fluid)).At(pressure[i], temperature[i]);
-                PointFriction(i, state.Density, localRheology, semiImplicit, out frictionLeft[i], out frictionRight[i], out frictionDerivativeLeft[i], out frictionDerivativeRight[i]);
+                PointFriction(i, state.Density, localRheology, semiImplicit, 1.0, out frictionLeft[i], out frictionRight[i], out frictionDerivativeLeft[i], out frictionDerivativeRight[i]);
             }
             else
             {
@@ -1706,7 +1733,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                         continue;
                     double fluidDensity = fluids!.Pvt(k).Density(pressure[i], temperature[i]);
                     double share = composition[k] / fluidDensity;
-                    PointFriction(i, fluidDensity, fluids.Rheology(k).At(pressure[i], temperature[i]), semiImplicit, out double l, out double r, out double dl, out double dr);
+                    PointFriction(i, fluidDensity, fluids.Rheology(k).At(pressure[i], temperature[i]), semiImplicit, share, out double l, out double r, out double dl, out double dr);
                     left += share * l;
                     right += share * r;
                     derivativeLeft += share * dl;
@@ -1717,6 +1744,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 frictionRight[i] = right / volume;
                 frictionDerivativeLeft[i] = derivativeLeft / volume;
                 frictionDerivativeRight[i] = derivativeRight / volume;
+                NormalizePointYield(i, volume);
             }
             // s₁* = s₁ − (∂ρ/∂T)·DT/Dt; s₁ = 0 here (the interval volume sources are added at the foot). DT/Dt
             // follows the fluid with its absolute velocity, w + v in a branch that follows the pipe
@@ -1732,9 +1760,10 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
 
         /// <summary>
         /// Friction force on the two sides of grid point i and, with the semi-implicit treatment, its derivatives in the
-        /// velocity (zero otherwise), for a fluid of the given density and rheology.
+        /// velocity (zero otherwise), for a fluid of the given density and rheology. The jump of a yield stress is not in
+        /// them; it is booked for the intervals on the two sides, times <paramref name="share"/>.
         /// </summary>
-        private void PointFriction(int i, double localDensity, IRheologyModel localRheology, bool semiImplicit,
+        private void PointFriction(int i, double localDensity, IRheologyModel localRheology, bool semiImplicit, double share,
             out double left, out double right, out double derivativeLeft, out double derivativeRight)
         {
             derivativeLeft = 0.0;
@@ -1742,7 +1771,11 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             if (uniform)
             {
                 // One cross-section, one law: the same value on both sides of the point
-                double force = FrictionForce(velocity[i], localDensity, localRheology);
+                double force = ViscousFrictionForce(velocity[i], localDensity, localRheology, out YieldForce jump);
+                if (i > 0)
+                    AddPointYield(i, i - 1, 0, jump, share, 1.0);
+                if (i < intervalCount)
+                    AddPointYield(i, i, 0, jump, share, 1.0);
                 left = force;
                 right = force;
                 if (semiImplicit)
@@ -1750,7 +1783,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                     // ∂F_w/∂u by a central difference of the friction law, with a step relative to |u| (and a
                     // floor, so that it stays defined at rest)
                     double delta = 1e-6 * (Math.Abs(velocity[i]) + 1e-3);
-                    double derivative = (FrictionForce(velocity[i] + delta, localDensity, localRheology) - FrictionForce(velocity[i] - delta, localDensity, localRheology)) / (2.0 * delta);
+                    double derivative = (ViscousFrictionForce(velocity[i] + delta, localDensity, localRheology, out _) - ViscousFrictionForce(velocity[i] - delta, localDensity, localRheology, out _)) / (2.0 * delta);
                     derivativeLeft = derivative;
                     derivativeRight = derivative;
                 }
@@ -1758,13 +1791,28 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             }
             // Each side with the law of its interval and its own velocity; an end has only one side
             int leftInterval = Math.Max(i - 1, 0), rightInterval = Math.Min(i, intervalCount - 1);
-            left = IntervalForce(leftInterval, velocityLeft[i], localDensity, localRheology, monitor: true);
+            left = IntervalForce(leftInterval, velocityLeft[i], localDensity, localRheology, monitor: true, yieldPoint: i, share: share);
             // The same interval law at the same velocity needs no second evaluation
-            right = rightInterval == leftInterval && velocityRight[i] == velocityLeft[i]
-                ? left
-                : segmentStart == null && velocityRight[i] == velocityLeft[i]
-                    ? left
-                    : IntervalForce(rightInterval, velocityRight[i], localDensity, localRheology, monitor: true);
+            if (rightInterval == leftInterval && velocityRight[i] == velocityLeft[i])
+            {
+                right = left;
+            }
+            else if (segmentStart == null && velocityRight[i] == velocityLeft[i])
+            {
+                right = left;
+                // The same jump, for the interval on the right
+                if (hasYield)
+                {
+                    yieldAtStart[yieldSlot[i]] = yieldAtEnd[yieldSlot[i - 1]];
+                    yieldVelocity[yieldSlot[i]] = yieldVelocity[yieldSlot[i - 1]];
+                }
+            }
+            else
+            {
+                // An end has one interval, whose jump is already booked
+                right = IntervalForce(rightInterval, velocityRight[i], localDensity, localRheology, monitor: true,
+                    yieldPoint: rightInterval == leftInterval ? null : i, share: share, viscous: true);
+            }
             if (semiImplicit)
             {
                 derivativeLeft = IntervalForceDerivative(leftInterval, velocityLeft[i], localDensity, localRheology);
@@ -1797,6 +1845,13 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private double FrictionForce(double bulkVelocity, double localDensity, IRheologyModel localRheology) =>
             ConduitFriction.Force(friction, Geometry, bulkVelocity, localDensity, localRheology);
 
+        /// <summary><see cref="FrictionForce"/> without the jump of a yield stress, and that jump.</summary>
+        private double ViscousFrictionForce(double bulkVelocity, double localDensity, IRheologyModel localRheology, out YieldForce jump)
+        {
+            double force = ConduitFriction.Force(friction, Geometry, bulkVelocity, localDensity, localRheology, out jump);
+            return jump.Magnitude > 0.0 ? force - jump.At(bulkVelocity) : force;
+        }
+
         /// <summary>
         /// Friction force of interval j at the velocity u of its equivalent area [N/m³]: the nominal law, or the
         /// length-weighted mean of the pressure gradients of its pieces, each at the velocity ρA_j·u/(ρA_s) that
@@ -1805,10 +1860,23 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         /// </summary>
         /// <param name="monitor">Records the inputs of the correction outside its fitted ranges: the evaluations of the
         /// friction itself, not those of its derivative or of the steady state.</param>
-        private double IntervalForce(int interval, double intervalVelocity, double localDensity, IRheologyModel localRheology, bool monitor = false)
+        /// <param name="yieldPoint">Grid point whose yield forces are booked, times <paramref name="share"/>; the force returned is
+        /// then without them.</param>
+        /// <param name="share">Weight of the fluid in the yield forces booked.</param>
+        /// <param name="viscous">Leaves the jump of a yield stress out of the force without booking it.</param>
+        private double IntervalForce(int interval, double intervalVelocity, double localDensity, IRheologyModel localRheology, bool monitor = false,
+            int? yieldPoint = null, double share = 1.0, bool viscous = false)
         {
+            viscous |= yieldPoint != null;
             if (segmentStart == null || segmentStart[interval + 1] == segmentStart[interval])
-                return FrictionForce(intervalVelocity, localDensity, localRheology);
+            {
+                if (!viscous)
+                    return FrictionForce(intervalVelocity, localDensity, localRheology);
+                double force = ViscousFrictionForce(intervalVelocity, localDensity, localRheology, out YieldForce jump);
+                if (yieldPoint is int point)
+                    AddPointYield(point, interval, 0, jump, share, 1.0);
+                return force;
+            }
             double sum = 0.0;
             double intervalFlowArea = intervalArea[interval];
             for (int k = segmentStart[interval]; k < segmentStart[interval + 1]; k++)
@@ -1816,7 +1884,14 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 ref readonly FrictionSegment segment = ref segmentBuffer[k];
                 IWallFrictionModel law = segment.CrossSection == FlowGeometry.Annulus && segment.InnerDiameter > 0.0 ? annulusFriction : pipeFriction;
                 double segmentVelocity = intervalVelocity * intervalFlowArea / segment.FlowArea;
-                sum += segment.Length * ConduitFriction.Force(segment, law, annularCorrection, segmentVelocity, localDensity, localRheology, out AnnularCorrection applied);
+                double pieceForce = ConduitFriction.Force(segment, law, annularCorrection, segmentVelocity, localDensity, localRheology, out AnnularCorrection applied, out YieldForce pieceJump);
+                if (viscous && pieceJump.Magnitude > 0.0)
+                {
+                    pieceForce -= pieceJump.At(segmentVelocity);
+                    if (yieldPoint is int point)
+                        AddPointYield(point, interval, k - segmentStart[interval], pieceJump, share * segment.Length / intervalLength[interval], segment.FlowArea / intervalFlowArea);
+                }
+                sum += segment.Length * pieceForce;
                 if (monitor && applied.OutsideFittedRange != AnnularCorrectionRange.Within)
                     RecordCorrectionRange(interval, applied);
             }
@@ -1869,7 +1944,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
         private double IntervalForceDerivative(int interval, double intervalVelocity, double localDensity, IRheologyModel localRheology)
         {
             double delta = 1e-6 * (Math.Abs(intervalVelocity) + 1e-3);
-            return (IntervalForce(interval, intervalVelocity + delta, localDensity, localRheology) - IntervalForce(interval, intervalVelocity - delta, localDensity, localRheology)) / (2.0 * delta);
+            return (IntervalForce(interval, intervalVelocity + delta, localDensity, localRheology, viscous: true) - IntervalForce(interval, intervalVelocity - delta, localDensity, localRheology, viscous: true)) / (2.0 * delta);
         }
 
         /// <summary>

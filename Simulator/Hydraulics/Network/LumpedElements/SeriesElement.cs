@@ -30,6 +30,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
         public override double StorageVolume => elements.Sum(element => element.StorageVolume);
 
         /// <inheritdoc/>
+        public override double YieldPressureLoss(in LumpedElementContext context)
+        {
+            // Nothing flows until every part yields
+            double loss = 0.0;
+            foreach (ResistanceElement element in elements)
+                loss += element.YieldPressureLoss(context);
+            return loss;
+        }
+
+        /// <inheritdoc/>
         public override ResistanceLoss PressureLoss(double massRate, in LumpedElementContext context)
         {
             // The same mass rate crosses every part, so the losses and their slopes add up:

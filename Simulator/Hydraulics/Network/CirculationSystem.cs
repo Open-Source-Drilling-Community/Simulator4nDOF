@@ -313,6 +313,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
             // with the normal circulation) and the item's flow area
             return Link!.MassRate / (DensityAt(measuredDepth) * Area);
         }
+
+        /// <summary>Share of the yield stress that acts at an MD (<see cref="ConduitBranch.YieldShareAt"/>); null for a lumped element.</summary>
+        internal double? YieldShareAt(double measuredDepth) => Branch?.YieldShareAt(Abscissa(measuredDepth));
     }
 
     /// <summary>

@@ -451,6 +451,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network
                 double mass = rho * volume;
                 // Sources per unit volume: the heat of friction, F_w·u on each side, and the pressure work βT·Dp/Dt
                 double friction = dissipation ? 0.5 * (frictionLeft[i] * velocityLeft[i] + frictionRight[i] * velocityRight[i]) : 0.0;
+                // The yield force of the interval on each side, which those leave out
+                if (dissipation && hasYield)
+                    friction += 0.5 * (CurrentYieldReaction(Math.Max(i - 1, 0)) * velocityLeft[i] + CurrentYieldReaction(Math.Min(i, n - 1)) * velocityRight[i]);
                 double compressionRate = work ? -densityTemperatureDerivative[i] * temperature[i] / rho * pressureRate![i] : 0.0;
                 dissipated += friction * volume;
                 compression += compressionRate * volume;

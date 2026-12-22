@@ -88,6 +88,16 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
         /// uses and D_eff the effective diameter of Reed and Pilehvari [Pa·s]; a law may leave it at 0 at rest.
         /// </summary>
         public double ApparentViscosity { get; init; }
+
+        /// <summary>
+        /// Yield part of both wall stresses, τ_y ≥ 0 [Pa]: the stresses jump from −τ_y to +τ_y where the bulk velocity passes
+        /// <see cref="YieldVelocity"/>, and are 0 at it. The conduits replace the jump by the stress that holds the fluid there, up
+        /// to ±τ_y. 0 for a law without a jump.
+        /// </summary>
+        public double YieldStress { get; init; }
+
+        /// <summary>Bulk velocity at which a fluid with a yield stress sticks to the walls [m/s]: 0 between walls at rest.</summary>
+        public double YieldVelocity { get; init; }
     }
 
     /// <summary>
@@ -98,7 +108,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.SubModels.WallFrict
     /// <remarks>
     /// Contract: the stresses change sign when the bulk and wall velocities all change sign; they vanish
     /// when the walls move with the bulk velocity; with stationary walls their magnitude does not
-    /// decrease with |u|; they are continuous across regime changes.
+    /// decrease with |u|; they are continuous across regime changes. The only jump allowed is that of a yield stress, reported
+    /// in <see cref="WallShearStresses.YieldStress"/>.
     /// </remarks>
     public interface IWallFrictionModel
     {

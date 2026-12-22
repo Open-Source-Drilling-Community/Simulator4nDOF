@@ -57,20 +57,44 @@ namespace NORCE.Drilling.Simulator4nDOF.Simulator.Hydraulics.Network.LumpedEleme
                 throw new ArgumentOutOfRangeException(nameof(context), "The density must be positive.");
             // Rheology at the mean of the two end pressures and at the temperature of the fluid in the element
             IRheologyModel local = rheology.At(0.5 * (context.Pressure1 + context.Pressure2), context.Temperature);
-            double loss = Loss(massRate, context.Density, local);
+            double loss = Loss(massRate, context.Density, local, out _, out _);
             // Central difference, as for the semi-implicit friction of the conduits
             // The step is 10⁻⁶ of |ṁ| plus 10⁻⁶ of the mass rate at 1 mm/s (ρ·A·10⁻³ kg/s), so that it stays
             // non-zero at zero flow
             double delta = 1e-6 * (Math.Abs(massRate) + context.Density * Geometry.Area * 1e-3);
-            double derivative = (Loss(massRate + delta, context.Density, local) - Loss(massRate - delta, context.Density, local)) / (2.0 * delta);
+            // Without the jump of a yield stress, which the inverse of the base class treats as a dead band
+            double above = Loss(massRate + delta, context.Density, local, out double yieldAbove, out _);
+            double below = Loss(massRate - delta, context.Density, local, out double yieldBelow, out _);
+            double derivative = ((above - yieldAbove) - (below - yieldBelow)) / (2.0 * delta);
             return new ResistanceLoss(loss, derivative);
+        }
+
+        /// <inheritdoc/>
+        public override double YieldPressureLoss(in LumpedElementContext context)
+        {
+            IRheologyModel local = rheology.At(0.5 * (context.Pressure1 + context.Pressure2), context.Temperature);
+            if (!(local.YieldStress > 0.0))
+                return 0.0;
+            Loss(0.0, context.Density, local, out _, out double held);
+            return held;
         }
 
         /// <summary>
         /// R(ṁ) = L·F_w(u) [Pa] at the mean velocity u = ṁ/(ρA), with F_w [N/m³] the friction force per unit
         /// volume of <see cref="ConduitFriction.Force"/> (wall shear stresses plus distributed minor losses).
         /// </summary>
-        private double Loss(double massRate, double density, IRheologyModel local) =>
-            Geometry.Length * ConduitFriction.Force(friction, Geometry, massRate / (density * Geometry.Area), density, local);
+        /// <param name="massRate">ṁ [kg/s].</param>
+        /// <param name="density">Fluid density [kg/m³].</param>
+        /// <param name="local">Rheology in the passage.</param>
+        /// <param name="yield">The part of R(ṁ) that is the yield stress, with the sign of ṁ [Pa].</param>
+        /// <param name="held">The largest pressure difference held without flow [Pa].</param>
+        private double Loss(double massRate, double density, IRheologyModel local, out double yield, out double held)
+        {
+            double velocity = massRate / (density * Geometry.Area);
+            double force = ConduitFriction.Force(friction, Geometry, velocity, density, local, out YieldForce jump);
+            yield = Geometry.Length * jump.At(velocity);
+            held = Geometry.Length * jump.Magnitude;
+            return Geometry.Length * force;
+        }
     }
 }

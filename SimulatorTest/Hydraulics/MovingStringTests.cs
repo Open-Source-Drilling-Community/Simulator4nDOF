@@ -244,12 +244,12 @@ namespace NORCE.Drilling.Simulator4nDOF.SimulatorTest.Hydraulics
         /// <summary>The wall friction at the velocity relative to the perimeter-weighted mean wall velocity, the rule used before.</summary>
         private sealed class MeanWallVelocityFriction(IWallFrictionModel friction) : IWallFrictionModel
         {
-            public WallShearStresses Evaluate(in WallFrictionContext context) => friction.Evaluate(context with
+            public WallShearStresses Evaluate(in WallFrictionContext context)
             {
-                BulkVelocity = context.BulkVelocity - (context.InnerDiameter * context.InnerWallVelocity + context.OuterDiameter * context.OuterWallVelocity) / (context.InnerDiameter + context.OuterDiameter),
-                InnerWallVelocity = 0.0,
-                OuterWallVelocity = 0.0
-            });
+                double mean = (context.InnerDiameter * context.InnerWallVelocity + context.OuterDiameter * context.OuterWallVelocity) / (context.InnerDiameter + context.OuterDiameter);
+                // The fluid sticks at that velocity too
+                return friction.Evaluate(context with { BulkVelocity = context.BulkVelocity - mean, InnerWallVelocity = 0.0, OuterWallVelocity = 0.0 }) with { YieldVelocity = mean };
+            }
         }
 
         [TestCase("yield-stress mud", 0.0, 0.5)]
