@@ -830,6 +830,8 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                 var connection = _connectionManager.GetConnection();
                 if (connection != null)
                 {
+                    // Split before the transaction, which locks the database
+                    List<Results>? resultsList = simulation.Results != null ? SplitResults(simulation.Results, _maxCount) : null;
                     using SqliteTransaction transaction = connection.BeginTransaction();
                     //update fields in SimulationTable
                     try
@@ -841,7 +843,6 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                         string? lDate = null;
                         if (simulation.LastModificationDate != null)
                             lDate = ((DateTimeOffset)simulation.LastModificationDate).ToString(SqlConnectionManager.DATE_TIME_FORMAT);
-                        var results = simulation.Results;
                         simulation.Results = null;
                         string data = JsonSerializer.Serialize(simulation, JsonSettings.Options);
                         var command = connection.CreateCommand();
@@ -873,10 +874,9 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                                 _logger.LogWarning("Impossible to delete the Simulation Results of given ID from the SimulationResultsTable");
                                 success = false;
                             }
-                            if (success && results != null)
+                            if (success && resultsList != null)
                             {
 
-                                List<Results> resultsList = SplitResults(results, _maxCount);
                                 uint sequenceNumber = 0;
                                 foreach (Results r in resultsList)
                                 {
@@ -1033,7 +1033,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                     countProfilesSamples = maxCount;
                     if (numberChunkProfiles > 0)
                     {
-                        countScalarSamples = countScalars / numberChunkProfiles;
+                        countScalarSamples = (countScalars + numberChunkProfiles - 1) / numberChunkProfiles; // rounded up: 0 would never reach the end
                     }
                 }
                 else
@@ -1041,7 +1041,7 @@ namespace NORCE.Drilling.Simulator4nDOF.Service.Managers
                     countScalarSamples = maxCount;
                     if (numberChunkScalars > 0)
                     {
-                        countProfilesSamples = countProfiles / numberChunkScalars;
+                        countProfilesSamples = (countProfiles + numberChunkScalars - 1) / numberChunkScalars; // rounded up: 0 would never reach the end
                     }
                 }
                 int idxScalars = 0;
